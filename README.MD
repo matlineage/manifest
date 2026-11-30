@@ -16,6 +16,7 @@ Features / Changes (from LineageOS):
 * Set show battery percentage inside icon by default.
 * Turned off "Battery Manager" by default.
 * Turned off "Notification organiser" by default.
+(TEST) * Default to small clock on lock screen even when no notifications are shown (display-> lock screen -> dynamic clock).
 * Hid "Battery Manager", "Notification summaries" and "Notification organiser" from settings (they're useless/defunct anyway).
 * Disabled "Notification summaries" and "Notification organiser" onboarding nagging in notification tray.
 * Disabled "Explore hub mode" nag screen (when going to widgets pane on lock screen).
@@ -23,9 +24,14 @@ Features / Changes (from LineageOS):
 * Turned on "Advanced restart" by default.
 * Advanced restart on lockscreen.
 * Disabled the first-boot home hotseat discovery bounce in Launcher3 (icons bouncing on first boot).
-(TEST) * Default to small clock on lock screen even when no notifications are shown (display-> lock screen -> dynamic clock).
-(TEST) * Full granularity statusbar icons for wifi/signal level.
-(TEST) * LMODroid's default keyboard which has swipe.
+* (TEST) Turn off spellchecker by default (settings->system->keyboard->spellchecker->use spellchecker).
+* LMODroid's default keyboard which has swipe.
+	* Add multi-language suggestion/correction/swiping.
+	* Add indonesian dictionary.
+	* Turn off autocorrect by default.
+	* Reduce limits on how short/tall the keyboard can be with scaling setting.
+	* Give suggestions even in textboxes that ask not to (but not in password boxes).
+	* Option to get more than 3 suggestions.
 * Mat extras settings page:
 	* Spectrum on/off (statusbar + lockscreen).
 	* Spectrum width (frequency).
@@ -33,15 +39,30 @@ Features / Changes (from LineageOS):
 	* Use mic input for spectrum.
 	* Color statusbar icons on/off. (also in normal settings -> system -> status bar)
 	* Font selection (also in settings -> wallpaper and style, then swipe to home screen).
+	(TEST) * Full granularity statusbar icons for wifi/signal level.
+		(verify also the direction of strength is correct etc)
 
 Future plans / Goals:
 * faster unlock (on phones i own, apparently it's quite device specific)
 * extra timezones on lock screen clock, maybe weather too, some way
-* settings page with options for:
-	* timezones on lockscreen?
 * show seconds on clocks by default?
-* notification count with statusbar icons
+* notification count with statusbar icons (crdroid implmentation seems to work on redmi)
 * GSI build (allegedly just gsi_arm64 target)
+* make font menu item in mat extras show which font is selected
+* option to shake homescreen icons with music because lol
+* sort mat settings a bit once we have all the settings that go in it
+* turn off AOSP spellchecker by default
+* how are share suggested people chosen, can we fix that?
+* backround that is more like desktop pc? (that can either fit to cover the bg or scale 100% and repeat so a pattern can be used)
+* allow rotate upside down
+* we broke settings->wallpaper and style->clock, perhaps remove it (or fix)?
+	* slightly less broken with default font, apparently it's normal
+	* maybe we'll replace the lock screen clock entirely though? then we also should remove dynamic clock setting
+	* does this need special extra clock fonts? infinityX seems to have it
+
+latinime
+* should we just have a multilanguage as a language option instead of allowing all languages with a priority one when in multi mode?
+* should primary language win?
 
 What files here are:
 * README.MD - This file.
@@ -98,6 +119,7 @@ ccache -M 50G
 
 Miscellaneous notes:
 * To push anything on a fresh fetch, have to first get the repository ready with `repo start lineage-24.0 frameworks/base` (or other dir for other repo).
+* Except keyboard: `repo start seventeen-qpr0 packages/inputmethods/LatinIME`, because it is another branch.
 * There are TWO ways of navigation bar existing "classic navigation bar" and "taskbar", only "taskbar" is relevant in current lineage it seems.
 	* this is set in AOSP default release configuration -> enable_taskbar_on_phones -> enableTaskbarOnPhones() (platform/build/release repository)
 	* cp2a (android 17) inherits it from cp1a <- bp4a <- bp3a <- bp2a <- bp1a <- enable_taskbar_on_phones
