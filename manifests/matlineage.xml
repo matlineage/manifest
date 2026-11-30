@@ -2,7 +2,6 @@
 <manifest>
 
     <remote name="personal" fetch="ssh://git@github.com/matlineage" />
-    <remote name="lmodroid" fetch="https://github.com/" />
 
     <remove-project name="LineageOS/android_frameworks_base" />
     <project name="android_frameworks_base"
@@ -78,11 +77,11 @@
 
     <!-- Remove LineageOS LatinIME -->
     <remove-project name="LineageOS/android_packages_inputmethods_LatinIME" />
-    <!-- Use LMODroid LatinIME -->
+    <!-- Use (forked) LMODroid LatinIME -->
     <project
-        name="LMODroid/platform_packages_inputmethods_LatinIME"
+        name="platform_packages_inputmethods_LatinIME"
         path="packages/inputmethods/LatinIME"
-        remote="lmodroid"
+        remote="personal"
         revision="seventeen-qpr0" />
 
 </manifest>
