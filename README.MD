@@ -16,7 +16,7 @@ Features / Changes (from LineageOS):
 * Set show battery percentage inside icon by default.
 * Turned off "Battery Manager" by default.
 * Turned off "Notification organiser" by default.
-(TEST) * Default to small clock on lock screen even when no notifications are shown (display-> lock screen -> dynamic clock).
+* (TEST) Default to small clock on lock screen even when no notifications are shown (display -> lock screen -> dynamic clock).
 * Hid "Battery Manager", "Notification summaries" and "Notification organiser" from settings (they're useless/defunct anyway).
 * Disabled "Notification summaries" and "Notification organiser" onboarding nagging in notification tray.
 * Disabled "Explore hub mode" nag screen (when going to widgets pane on lock screen).
@@ -24,7 +24,11 @@ Features / Changes (from LineageOS):
 * Turned on "Advanced restart" by default.
 * Advanced restart on lockscreen.
 * Disabled the first-boot home hotseat discovery bounce in Launcher3 (icons bouncing on first boot).
+* Clock widget updates immediately if time zones changed.
 * (TEST) Turn off spellchecker by default (settings->system->keyboard->spellchecker->use spellchecker).
+* Fix ellipsizing bug in clock app (extra cities in clock app ellipsized when app was opened with a visually shorter time than current).
+* Time zones on lockscreen clock.
+* (TEST) Turn on seconds in statusbar by default.
 * LMODroid's default keyboard which has swipe.
 	* Add multi-language suggestion/correction/swiping.
 	* Add indonesian dictionary.
@@ -39,13 +43,14 @@ Features / Changes (from LineageOS):
 	* Use mic input for spectrum.
 	* Color statusbar icons on/off. (also in normal settings -> system -> status bar)
 	* Font selection (also in settings -> wallpaper and style, then swipe to home screen).
-	(TEST) * Full granularity statusbar icons for wifi/signal level.
+	* Seconds on lock screen clock.
+	* (TEST) Full granularity statusbar icons for wifi/signal level.
 		(verify also the direction of strength is correct etc)
 
 Future plans / Goals:
 * faster unlock (on phones i own, apparently it's quite device specific)
 * extra timezones on lock screen clock, maybe weather too, some way
-* show seconds on clocks by default?
+* show seconds on statusbar clocks by default?
 * notification count with statusbar icons (crdroid implmentation seems to work on redmi)
 * GSI build (allegedly just gsi_arm64 target)
 * make font menu item in mat extras show which font is selected
@@ -55,10 +60,18 @@ Future plans / Goals:
 * how are share suggested people chosen, can we fix that?
 * backround that is more like desktop pc? (that can either fit to cover the bg or scale 100% and repeat so a pattern can be used)
 * allow rotate upside down
-* we broke settings->wallpaper and style->clock, perhaps remove it (or fix)?
-	* slightly less broken with default font, apparently it's normal
-	* maybe we'll replace the lock screen clock entirely though? then we also should remove dynamic clock setting
-	* does this need special extra clock fonts? infinityX seems to have it
+* we broke the large "dynamic" clock, remove or fix? 
+	display-> lock screen -> dynamic clock    but also   wallpaper&style->clock->large clock
+* add clock providers for world time etc on lock screen
+* changing widget related settings in clock app updates slow, fix
+* add lockscreen timezone clocks thing to mat extras
+* put timezone clock as default
+* should we just have one lockscreen clock and allow settings like enable/disable TZ and seconds?
+* make lock after screen timeout be immediate
+* just remove clock from themepicker entirely?
+	remove all provisioning for clock face width, color, size, large clock can go, remove unnecessary code
+* perhaps just have the option for timezones on LS in clock app since it is how TZ are picked?
+* lock relock lock relock causes the clock to disappear sometimes, wtf?
 
 latinime
 * should we just have a multilanguage as a language option instead of allowing all languages with a priority one when in multi mode?
