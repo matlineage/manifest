@@ -16,6 +16,18 @@ is_active_namespace() {
     return 1
 }
 
+is_gsi_product() {
+    case "$(get_build_var TARGET_PRODUCT 2>/dev/null)" in
+        gsi_*|*_gsi|*_gsi_*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+gsi_build=false
+if is_gsi_product; then
+    gsi_build=true
+fi
+
 candidates=()
 active_count=0
 
@@ -39,9 +51,13 @@ done
 
 # Fail safely if we cannot identify the active vendor tree.
 if (( active_count == 0 )); then
-    echo "ERROR: Could not identify active vendor tree."
-    echo "PRODUCT_SOONG_NAMESPACES=$namespaces"
-    return 1 2>/dev/null || exit 1
+    if [[ "$gsi_build" == true ]]; then
+        echo "GSI build detected; excluding device-specific vendor/device trees."
+    else
+        echo "ERROR: Could not identify active vendor tree."
+        echo "PRODUCT_SOONG_NAMESPACES=$namespaces"
+        return 1 2>/dev/null || exit 1
+    fi
 fi
 
 markers=()
