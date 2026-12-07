@@ -1,0 +1,403 @@
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/binder/KeyguardRootViewBinder.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/binder/KeyguardRootViewBinder.kt
+index 08a0e5c0f41a..e9f0d44a965e 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/binder/KeyguardRootViewBinder.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/binder/KeyguardRootViewBinder.kt
+@@ -187,7 +187,21 @@ object KeyguardRootViewBinder {
+                     }
+ 
+                     launch("$TAG#alpha") {
++                        var lastLoggedAlpha: Float? = null
+                         viewModel.alpha(viewState).collect { alpha ->
++                            if (alpha == 0f && lastLoggedAlpha != 0f) {
++                                android.util.Log.w(
++                                    "KeyguardRootViewBinder",
++                                    "keyguard root alpha became 0 (was $lastLoggedAlpha)",
++                                    Throwable(),
++                                )
++                            } else if (alpha != 0f && lastLoggedAlpha == 0f) {
++                                android.util.Log.w(
++                                    "KeyguardRootViewBinder",
++                                    "keyguard root alpha recovered to $alpha",
++                                )
++                            }
++                            lastLoggedAlpha = alpha
+                             view.alpha = alpha
+                             childViews[burnInLayerId]?.alpha = alpha
+                             childViews[sliceViewId]?.alpha = alpha
+@@ -329,12 +343,14 @@ object KeyguardRootViewBinder {
+ 
+                     launch {
+                         shadeInteractor.isAnyFullyExpanded.collect { isFullyAnyExpanded ->
+-                            view.visibility =
+-                                if (isFullyAnyExpanded) {
+-                                    INVISIBLE
+-                                } else {
+-                                    VISIBLE
+-                                }
++                            val newVisibility = if (isFullyAnyExpanded) INVISIBLE else VISIBLE
++                            if (newVisibility != view.visibility) {
++                                android.util.Log.w(
++                                    "KeyguardRootViewBinder",
++                                    "keyguard root visibility -> $newVisibility (isAnyFullyExpanded=$isFullyAnyExpanded)",
++                                )
++                            }
++                            view.visibility = newVisibility
+                         }
+                     }
+ 
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/binder/LightRevealScrimViewBinder.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/binder/LightRevealScrimViewBinder.kt
+index ebade4a561b3..0ca4792b8d54 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/binder/LightRevealScrimViewBinder.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/binder/LightRevealScrimViewBinder.kt
+@@ -62,7 +62,23 @@ object LightRevealScrimViewBinder {
+                 }
+ 
+                 launch("$TAG#viewModel.revealAmount") {
+-                    viewModel.revealAmount.collect { revealScrim.revealAmount = it }
++                    var lastLogged: Float? = null
++                    viewModel.revealAmount.collect { revealAmount ->
++                        if (revealAmount == 0f && lastLogged != 0f) {
++                            android.util.Log.w(
++                                "LightRevealScrimViewBinder",
++                                "revealAmount became 0 (scrim dark)",
++                                Throwable(),
++                            )
++                        } else if (revealAmount != 0f && lastLogged == 0f) {
++                            android.util.Log.w(
++                                "LightRevealScrimViewBinder",
++                                "revealAmount recovered to $revealAmount",
++                            )
++                        }
++                        lastLogged = revealAmount
++                        revealScrim.revealAmount = revealAmount
++                    }
+                 }
+ 
+                 launch("$TAG#viewModel.lightRevealEffect") {
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/AlternateBouncerToLockscreenTransitionViewModel.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/AlternateBouncerToLockscreenTransitionViewModel.kt
+index c6ba441b11e5..c64aa158aa78 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/AlternateBouncerToLockscreenTransitionViewModel.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/AlternateBouncerToLockscreenTransitionViewModel.kt
+@@ -50,6 +50,7 @@ constructor(
+             duration = 250.milliseconds,
+             onStart = { startAlpha = viewState.alpha() },
+             onStep = { MathUtils.lerp(startAlpha, 1f, it) },
++            onFinish = { 1f },
+         )
+     }
+ 
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/AodToLockscreenTransitionViewModel.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/AodToLockscreenTransitionViewModel.kt
+index 3c35566af6dd..bb09bb5e6ea4 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/AodToLockscreenTransitionViewModel.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/AodToLockscreenTransitionViewModel.kt
+@@ -81,6 +81,7 @@ constructor(shadeInteractor: ShadeInteractor, animationFlow: KeyguardTransitionA
+             duration = 500.milliseconds,
+             onStart = { startAlpha = viewState.alpha() },
+             onStep = { MathUtils.lerp(startAlpha, 1f, it) },
++            onFinish = { 1f },
+         )
+     }
+ 
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/DozingToLockscreenTransitionViewModel.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/DozingToLockscreenTransitionViewModel.kt
+index 6f84b1a92445..0c38d5fb07d0 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/DozingToLockscreenTransitionViewModel.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/DozingToLockscreenTransitionViewModel.kt
+@@ -63,6 +63,7 @@ constructor(
+             duration = FromDozingTransitionInteractor.TO_LOCKSCREEN_DURATION,
+             onStart = { startAlpha = viewState.alpha() },
+             onStep = { MathUtils.lerp(startAlpha, 1f, it) },
++            onFinish = { 1f },
+         )
+     }
+ 
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/DozingTransitionFlows.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/DozingTransitionFlows.kt
+index fe35626c6a2a..485c831e9279 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/DozingTransitionFlows.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/DozingTransitionFlows.kt
+@@ -59,12 +59,22 @@ constructor(
+      */
+     fun lockscreenAlpha(from: KeyguardState?): Flow<Float> {
+         return keyguardTransitionInteractor.startedKeyguardTransitionStep
+-            .filter { from == null || it.from == from }
+-            .flatMapLatest {
+-                if (it.to == DOZING) {
++            .filter { step ->
++                val matchesFromToDozing = (from == null || step.from == from) && step.to == DOZING
++                val matchesReturnFromDozing =
++                    step.from == DOZING && (from == null || step.to == from)
++                matchesFromToDozing || matchesReturnFromDozing
++            }
++            .flatMapLatest { step ->
++                if (step.to == DOZING && (from == null || step.from == from)) {
+                     keyguardInteractor.dozeTransitionModel
+                         .map { dozeModel -> dozeModel.to.lockscreenAlpha() }
+                         .filterNotNull()
++                } else if (step.from == DOZING) {
++                    // Returning from DOZING: lockscreen is fully visible on LOCKSCREEN, hidden
++                    // otherwise. This also recovers from a canceled from->DOZING transition that
++                    // left the alpha stuck at 0f.
++                    flowOf(if (step.to == LOCKSCREEN) 1f else 0f)
+                 } else {
+                     emptyFlow()
+                 }
+@@ -102,22 +112,33 @@ constructor(
+      */
+     private fun nonAuthUIAlpha(from: KeyguardState?, useDelay: Boolean): Flow<Float> {
+         return keyguardTransitionInteractor.startedKeyguardTransitionStep
+-            .filter { from == null || it.from == from }
++            .filter { step ->
++                val matchesFromToDozing = (from == null || step.from == from) && step.to == DOZING
++                val matchesReturnFromDozing =
++                    step.from == DOZING && (from == null || step.to == from)
++                matchesFromToDozing || matchesReturnFromDozing
++            }
+             .flatMapLatest { startedKeyguardTransitionStep ->
+-                if (startedKeyguardTransitionStep.to == DOZING) {
++                if (
++                    startedKeyguardTransitionStep.to == DOZING &&
++                        (from == null || startedKeyguardTransitionStep.from == from)
++                ) {
+                     keyguardInteractor.dozeTransitionModel
+                         .map { dozeModel -> dozeModel.to.nonAuthUIAlpha() }
+                         .filterNotNull()
+                         .distinctUntilChanged()
+                 } else if (
+-                    SceneContainerFlag.isEnabled &&
+-                        startedKeyguardTransitionStep.from == DOZING &&
++                    startedKeyguardTransitionStep.from == DOZING &&
+                         startedKeyguardTransitionStep.to != KeyguardState.UNDEFINED
+                 ) {
+                     // When transitioning out of DOZING, we always want nonAuthUIAlpha to end
+-                    // up at 1f. Though, this doesn't matter if we're changing scenes
+-                    // (KeyguardState.UNDEFINED) because the views will rebind.
+-                    if (startedKeyguardTransitionStep.to == LOCKSCREEN) {
++                    // up at 1f. This also recovers from a canceled from->DOZING transition that
++                    // left the alpha stuck at 0f. When SceneContainer is enabled, preserve the
++                    // dozing->lockscreen delay animation.
++                    if (
++                        SceneContainerFlag.isEnabled &&
++                            startedKeyguardTransitionStep.to == LOCKSCREEN
++                    ) {
+                         dozingToLockscreenTransitionAnimation.sharedFlow(
+                             duration = 150.milliseconds,
+                             startTime = if (useDelay) 50.milliseconds else 0.milliseconds,
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/DreamingToLockscreenTransitionViewModel.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/DreamingToLockscreenTransitionViewModel.kt
+index 213d2dd594fd..45d336ecb87f 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/DreamingToLockscreenTransitionViewModel.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/DreamingToLockscreenTransitionViewModel.kt
+@@ -77,6 +77,7 @@ constructor(animationFlow: KeyguardTransitionAnimationFlow) : DeviceEntryIconTra
+             startTime = 233.milliseconds,
+             duration = 250.milliseconds,
+             onStep = { it },
++            onFinish = { 1f },
+         )
+ 
+     val shortcutsAlpha: Flow<Float> =
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/GoneToLockscreenTransitionViewModel.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/GoneToLockscreenTransitionViewModel.kt
+index 09758231ef4d..e1c5582e04a4 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/GoneToLockscreenTransitionViewModel.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/GoneToLockscreenTransitionViewModel.kt
+@@ -42,7 +42,11 @@ constructor(animationFlow: KeyguardTransitionAnimationFlow) : DeviceEntryIconTra
+             .setupWithoutSceneContainer(edge = Edge.create(from = GONE, to = LOCKSCREEN))
+ 
+     val shortcutsAlpha: Flow<Float> =
+-        transitionAnimation.sharedFlow(duration = 250.milliseconds, onStep = { it })
++        transitionAnimation.sharedFlow(
++            duration = 250.milliseconds,
++            onStep = { it },
++            onFinish = { 1f },
++        )
+ 
+     val lockscreenAlpha: Flow<Float> = shortcutsAlpha
+ 
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/OccludedToLockscreenTransitionViewModel.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/OccludedToLockscreenTransitionViewModel.kt
+index 47d0b44b610d..0c2560240b93 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/OccludedToLockscreenTransitionViewModel.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/OccludedToLockscreenTransitionViewModel.kt
+@@ -98,6 +98,7 @@ constructor(
+                 startTime = 233.milliseconds,
+                 duration = 250.milliseconds,
+                 onStep = { it },
++                onFinish = { 1f },
+             ),
+             // Required to fix a bug where the shade expands while lockscreenAlpha=1f, due to a call
+             // to setOccluded(false) triggering a reset() call in KeyguardViewMediator. The
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/OffToLockscreenTransitionViewModel.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/OffToLockscreenTransitionViewModel.kt
+index b4acce66da4f..b33b603dbc4e 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/OffToLockscreenTransitionViewModel.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/OffToLockscreenTransitionViewModel.kt
+@@ -48,6 +48,7 @@ constructor(animationFlow: KeyguardTransitionAnimationFlow) : DeviceEntryIconTra
+             duration = alphaDuration,
+             interpolator = EMPHASIZED_ACCELERATE,
+             onStep = { it },
++            onFinish = { 1f },
+         )
+ 
+     val shortcutsAlpha: Flow<Float> = lockscreenAlpha
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/PrimaryBouncerToLockscreenTransitionViewModel.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/PrimaryBouncerToLockscreenTransitionViewModel.kt
+index a9d346705e0e..7660f4ff5f07 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/PrimaryBouncerToLockscreenTransitionViewModel.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/PrimaryBouncerToLockscreenTransitionViewModel.kt
+@@ -79,6 +79,7 @@ constructor(
+                     isQsExpanded = shadeInteractor.isQsExpanded.value
+                 },
+                 onStep = { if (isQsExpanded) null else MathUtils.lerp(currentAlpha, 1f, it) },
++                onFinish = { 1f },
+             )
+         }
+     }
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/ToLockscreenEndStateTransitionViewModel.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/ToLockscreenEndStateTransitionViewModel.kt
+index be915458563d..306cf3af0b48 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/ToLockscreenEndStateTransitionViewModel.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/ToLockscreenEndStateTransitionViewModel.kt
+@@ -26,7 +26,6 @@ import javax.inject.Inject
+ import kotlin.time.Duration.Companion.milliseconds
+ import kotlinx.coroutines.flow.Flow
+ import kotlinx.coroutines.flow.filterNotNull
+-import kotlinx.coroutines.flow.flowOf
+ 
+ @SysUISingleton
+ /**
+@@ -43,16 +42,14 @@ constructor(animationFlow: KeyguardTransitionAnimationFlow) : DeviceEntryIconTra
+             .setupWithoutSceneContainer(edge = Edge.create(to = LOCKSCREEN))
+ 
+     private fun transitionToFinalValue(onFinishValue: Float): Flow<Float> =
+-        if (SceneContainerFlag.isEnabled) {
+-                transitionAnimation.sharedFlow(
+-                    duration = DEFAULT_DURATION,
+-                    onStep = { null },
+-                    onFinish = { onFinishValue },
+-                    onCancel = { onFinishValue },
+-                )
+-            } else {
+-                flowOf(null)
+-            }
++        transitionAnimation
++            .sharedFlow(
++                duration = DEFAULT_DURATION,
++                onStep = { null },
++                onFinish = { onFinishValue },
++                // Do not force-correct on cancel: a canceled to-LOCKSCREEN transition means
++                // LOCKSCREEN was NOT the final state.
++            )
+             .filterNotNull()
+ 
+     val lockscreenAlpha = transitionToFinalValue(1f)
+diff --git a/packages/SystemUI/src/com/android/systemui/shade/NotificationPanelViewController.java b/packages/SystemUI/src/com/android/systemui/shade/NotificationPanelViewController.java
+index 90f9eeb1868e..a74bd0652402 100644
+--- a/packages/SystemUI/src/com/android/systemui/shade/NotificationPanelViewController.java
++++ b/packages/SystemUI/src/com/android/systemui/shade/NotificationPanelViewController.java
+@@ -2070,6 +2070,11 @@ public final class NotificationPanelViewController implements
+                                     .isVisibleToUser()) {
+                                 mView.getViewTreeObserver().removeOnGlobalLayoutListener(
+                                         this);
++                                if (mBarState == KEYGUARD
++                                        && !mStatusBarStateController.goingToFullShade()) {
++                                    mInstantExpanding = false;
++                                    return;
++                                }
+                                 if (mAnimateAfterExpanding) {
+                                     notifyExpandingStarted();
+                                     mQsController.beginJankMonitoring(isFullyCollapsed());
+@@ -3106,6 +3111,14 @@ public final class NotificationPanelViewController implements
+             return;
+         }
+ 
++        // On KEYGUARD, snapping to max panel height fully expands the lockscreen shade.
++        // Only do this when we're legitimately transitioning to the full shade; otherwise a
++        // spurious NSSL height change during lock/wake can leave the panel/qs expansion at 1f,
++        // making isAnyFullyExpanded true and hiding keyguard_root_view.
++        if (mBarState == KEYGUARD && !mStatusBarStateController.goingToFullShade()) {
++            return;
++        }
++
+         setExpandedHeight(currentMaxPanelHeight);
+     }
+ 
+@@ -3120,7 +3133,25 @@ public final class NotificationPanelViewController implements
+                 mExpandLatencyTracking = false;
+             }
+             float maxPanelHeight = getMaxPanelTransitionDistance();
+-            mExpandedHeight = Math.min(h, maxPanelHeight);
++            float newExpandedHeight = Math.min(h, maxPanelHeight);
++            float newExpandedFraction = Math.min(1f,
++                    maxPanelHeight == 0 ? 0 : newExpandedHeight / maxPanelHeight);
++            // Diagnostic: detect the spurious full-expansion-on-keyguard path that causes
++            // keyguard_root_view alpha to be forced to 0 (clock/indications invisible).
++            // Always log on any full expansion so we don't miss the originating call.
++            if (newExpandedFraction >= 0.99f) {
++                Log.w(TAG, "Spurious full shade expansion: h=" + h
++                        + " max=" + maxPanelHeight
++                        + " oldFrac=" + mExpandedFraction
++                        + " newFrac=" + newExpandedFraction
++                        + " barState=" + mBarState
++                        + " tracking=" + isTracking()
++                        + " qsTracking=" + mQsController.isTrackingBlocked()
++                        + " closing=" + isClosing()
++                        + " goingToFullShade=" + mStatusBarStateController.goingToFullShade(),
++                        new Throwable());
++            }
++            mExpandedHeight = newExpandedHeight;
+             // If we are closing the panel and we are almost there due to a slow decelerating
+             // interpolator, abort the animation.
+             if (mExpandedHeight < 1f && mExpandedHeight != 0f && isClosing()) {
+@@ -3571,6 +3602,14 @@ public final class NotificationPanelViewController implements
+             mBarState = statusBarState;
+             mQsController.setBarState(statusBarState);
+ 
++            if (keyguardShowing && mExpandedFraction >= 0.99f) {
++                Log.w(TAG, "Panel fully expanded when entering/staying KEYGUARD: oldState=" + oldState
++                        + " newState=" + statusBarState
++                        + " goingToFullShade=" + goingToFullShade
++                        + " expandedFraction=" + mExpandedFraction
++                        + " expandedHeight=" + mExpandedHeight, new Throwable());
++            }
++
+             boolean fromShadeToKeyguard = statusBarState == KEYGUARD
+                     && (oldState == SHADE || oldState == SHADE_LOCKED);
+             if (mSplitShadeEnabled && fromShadeToKeyguard) {
+@@ -3655,6 +3694,10 @@ public final class NotificationPanelViewController implements
+ 
+     @Override
+     public void showAodUi() {
++        if (mPowerManager != null && mPowerManager.isInteractive()) {
++            Log.w(TAG, "Skipping showAodUi while interactive");
++            return;
++        }
+         setDozing(true /* dozing */, false /* animate */);
+         mStatusBarStateController.setUpcomingState(KEYGUARD);
+         mStatusBarStateController.setState(KEYGUARD);
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/LockscreenShadeTransitionController.kt b/packages/SystemUI/src/com/android/systemui/statusbar/LockscreenShadeTransitionController.kt
+index 3f71cf2607ed..e64ae67a9314 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/LockscreenShadeTransitionController.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/LockscreenShadeTransitionController.kt
+@@ -257,6 +257,29 @@ constructor(
+                     // to reset keyguard. Let's do it in post
+                     isWakingToShadeLocked = false
+                 }
++
++                override fun onStartedGoingToSleep() {
++                    resetStaleDragDownAmountOnSleep()
++                }
++
++                override fun onFinishedGoingToSleep() {
++                    resetStaleDragDownAmountOnSleep()
++                }
++
++                private fun resetStaleDragDownAmountOnSleep() {
++                    // Safeguard: if the device goes to sleep while a stale lockscreen shade drag
++                    // amount is left behind, clear it. A stale dragDownAmount can leave
++                    // lockscreenShadeExpansion at 1f in KEYGUARD state, making isAnyFullyExpanded
++                    // true and hiding keyguard_root_view (clock/indications) on the next wake.
++                    if (
++                        statusBarStateController.state == StatusBarState.KEYGUARD &&
++                            dragDownAmount != 0f &&
++                            dragDownAnimator?.isRunning != true
++                    ) {
++                        logger.logDragDownAmountResetWhenFullyCollapsed()
++                        dragDownAmount = 0f
++                    }
++                }
+             }
+         )
+     }

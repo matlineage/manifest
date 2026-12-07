@@ -1,0 +1,278 @@
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/DozingTransitionFlows.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/DozingTransitionFlows.kt
+index fe35626c6a2a..9d81e6e1e14d 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/DozingTransitionFlows.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/DozingTransitionFlows.kt
+@@ -59,12 +59,27 @@ constructor(
+      */
+     fun lockscreenAlpha(from: KeyguardState?): Flow<Float> {
+         return keyguardTransitionInteractor.startedKeyguardTransitionStep
+-            .filter { from == null || it.from == from }
+-            .flatMapLatest {
+-                if (it.to == DOZING) {
++            .filter { step ->
++                val matchesFromToDozing = (from == null || step.from == from) && step.to == DOZING
++                val matchesReturnFromDozing =
++                    step.from == DOZING && (from == null || step.to == from)
++                matchesFromToDozing || matchesReturnFromDozing
++            }
++            .flatMapLatest { step ->
++                if (step.to == DOZING && (from == null || step.from == from)) {
+                     keyguardInteractor.dozeTransitionModel
+                         .map { dozeModel -> dozeModel.to.lockscreenAlpha() }
+                         .filterNotNull()
++                } else if (step.from == DOZING) {
++                    // Returning from DOZING: lockscreen is fully visible on LOCKSCREEN, hidden
++                    // otherwise. This also recovers from a canceled from->DOZING transition that
++                    // left the alpha stuck at 0f.
++                    val value = if (step.to == LOCKSCREEN) 1f else 0f
++                    android.util.Log.w(
++                        "KRVAlphaDebug",
++                        "DozingTransitionFlows.lockscreenAlpha from=$from step=${step.from}->${step.to} emit=$value"
++                    )
++                    flowOf(value)
+                 } else {
+                     emptyFlow()
+                 }
+@@ -102,22 +117,33 @@ constructor(
+      */
+     private fun nonAuthUIAlpha(from: KeyguardState?, useDelay: Boolean): Flow<Float> {
+         return keyguardTransitionInteractor.startedKeyguardTransitionStep
+-            .filter { from == null || it.from == from }
++            .filter { step ->
++                val matchesFromToDozing = (from == null || step.from == from) && step.to == DOZING
++                val matchesReturnFromDozing =
++                    step.from == DOZING && (from == null || step.to == from)
++                matchesFromToDozing || matchesReturnFromDozing
++            }
+             .flatMapLatest { startedKeyguardTransitionStep ->
+-                if (startedKeyguardTransitionStep.to == DOZING) {
++                if (
++                    startedKeyguardTransitionStep.to == DOZING &&
++                        (from == null || startedKeyguardTransitionStep.from == from)
++                ) {
+                     keyguardInteractor.dozeTransitionModel
+                         .map { dozeModel -> dozeModel.to.nonAuthUIAlpha() }
+                         .filterNotNull()
+                         .distinctUntilChanged()
+                 } else if (
+-                    SceneContainerFlag.isEnabled &&
+-                        startedKeyguardTransitionStep.from == DOZING &&
++                    startedKeyguardTransitionStep.from == DOZING &&
+                         startedKeyguardTransitionStep.to != KeyguardState.UNDEFINED
+                 ) {
+                     // When transitioning out of DOZING, we always want nonAuthUIAlpha to end
+-                    // up at 1f. Though, this doesn't matter if we're changing scenes
+-                    // (KeyguardState.UNDEFINED) because the views will rebind.
+-                    if (startedKeyguardTransitionStep.to == LOCKSCREEN) {
++                    // up at 1f. This also recovers from a canceled from->DOZING transition that
++                    // left the alpha stuck at 0f. When SceneContainer is enabled, preserve the
++                    // dozing->lockscreen delay animation.
++                    if (
++                        SceneContainerFlag.isEnabled &&
++                            startedKeyguardTransitionStep.to == LOCKSCREEN
++                    ) {
+                         dozingToLockscreenTransitionAnimation.sharedFlow(
+                             duration = 150.milliseconds,
+                             startTime = if (useDelay) 50.milliseconds else 0.milliseconds,
+@@ -126,6 +152,10 @@ constructor(
+                             onCancel = { 1f },
+                         )
+                     } else {
++                        android.util.Log.w(
++                            "KRVAlphaDebug",
++                            "DozingTransitionFlows.nonAuthUIAlpha from=$from step=${startedKeyguardTransitionStep.from}->${startedKeyguardTransitionStep.to} emit=1f"
++                        )
+                         flowOf(1f)
+                     }
+                 } else {
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/KeyguardRootViewModel.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/KeyguardRootViewModel.kt
+index 8b2ce1af2ec5..18db0b2a1075 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/KeyguardRootViewModel.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/KeyguardRootViewModel.kt
+@@ -76,6 +76,7 @@ import kotlinx.coroutines.flow.emptyFlow
+ import kotlinx.coroutines.flow.filter
+ import kotlinx.coroutines.flow.flatMapLatest
+ import kotlinx.coroutines.flow.flowOf
++import kotlinx.coroutines.flow.onEach
+ import kotlinx.coroutines.flow.map
+ import kotlinx.coroutines.flow.merge
+ import kotlinx.coroutines.flow.onStart
+@@ -216,6 +217,7 @@ constructor(
+                 }
+             }
+             .distinctUntilChanged()
++            .dumpWhileCollecting("alphaOnShadeExpansion")
+ 
+     /**
+      * Keyguard should not show in any of the following conditions:
+@@ -238,6 +240,7 @@ constructor(
+                 .map { it == 1f }
+                 .onStart { emit(false) },
+         )
++            .dumpWhileCollecting("hideKeyguard")
+ 
+     private val zoomOutFromGlanceableHub: Flow<Float> =
+         if (!Flags.gestureBetweenHubAndLockscreenMotion()) {
+@@ -320,68 +323,107 @@ constructor(
+ 
+     /** An observable for the alpha level for the entire keyguard root view. */
+     fun alpha(viewState: ViewStateAccessor): Flow<Float> {
++        fun Flow<Float>.dbg(name: String): Flow<Float> =
++            onEach { android.util.Log.w("KRVAlphaDebug", "$name=$it") }
++
+         return combine(
+-                hideKeyguard,
++                hideKeyguard.onEach {
++                    android.util.Log.w("KRVAlphaDebug", "hideKeyguard=$it")
++                },
+                 // The transitions are mutually exclusive, so they are safe to merge to get the last
+                 // value emitted by any of them. Do not add flows that cannot make this guarantee.
+                 merge(
+-                        alphaOnShadeExpansion,
+-                        keyguardInteractor.dismissAlpha,
+-                        alternateBouncerToAodTransitionViewModel.lockscreenAlpha(viewState),
+-                        alternateBouncerToDozingTransitionViewModel.lockscreenAlpha,
+-                        alternateBouncerToGoneTransitionViewModel.lockscreenAlpha(viewState),
+-                        alternateBouncerToLockscreenTransitionViewModel.lockscreenAlpha(viewState),
+-                        alternateBouncerToPrimaryBouncerTransitionViewModel.lockscreenAlpha,
+-                        alternateBouncerToOccludedTransitionViewModel.lockscreenAlpha,
+-                        aodToGoneTransitionViewModel.lockscreenAlpha(viewState),
+-                        aodToLockscreenTransitionViewModel.lockscreenAlpha(viewState),
+-                        aodToOccludedTransitionViewModel.lockscreenAlpha(viewState),
+-                        aodToPrimaryBouncerTransitionViewModel.lockscreenAlpha,
+-                        aodToGlanceableHubTransitionViewModel.lockscreenAlpha(viewState),
+-                        dozingToDreamingTransitionViewModel.lockscreenAlpha,
+-                        dozingToGoneTransitionViewModel.lockscreenAlpha(viewState),
+-                        dozingToLockscreenAlpha(viewState),
+-                        dozingToOccludedTransitionViewModel.lockscreenAlpha(viewState),
+-                        dozingToPrimaryBouncerTransitionViewModel.lockscreenAlpha,
+-                        dreamingToAodTransitionViewModel.lockscreenAlpha,
+-                        dreamingToGoneTransitionViewModel.lockscreenAlpha,
+-                        dreamingToLockscreenTransitionViewModel.lockscreenAlpha,
+-                        glanceableHubToDozingTransitionViewModel.lockscreenAlpha,
+-                        glanceableHubToLockscreenTransitionViewModel.keyguardAlpha,
+-                        glanceableHubToAodTransitionViewModel.lockscreenAlpha,
+-                        goneToAodTransitionViewModel.enterFromTopAnimationAlpha,
+-                        goneToDozingTransitionViewModel.lockscreenAlpha,
+-                        goneToDreamingTransitionViewModel.lockscreenAlpha(),
+-                        goneToLockscreenTransitionViewModel.lockscreenAlpha,
+-                        lockscreenToAodTransitionViewModel.lockscreenAlpha(viewState),
+-                        lockscreenToAodTransitionViewModel.lockscreenAlphaOnFold,
+-                        lockscreenToDozingTransitionViewModel.lockscreenAlpha,
+-                        lockscreenToDreamingTransitionViewModel.lockscreenAlpha,
+-                        lockscreenToGlanceableHubTransitionViewModel.keyguardAlpha,
+-                        lockscreenToGoneTransitionViewModel.lockscreenAlpha(viewState),
+-                        lockscreenToOccludedTransitionViewModel.lockscreenAlpha(viewState),
+-                        lockscreenToPrimaryBouncerTransitionViewModel.lockscreenAlpha(viewState),
+-                        occludedToAlternateBouncerTransitionViewModel.lockscreenAlpha,
+-                        occludedToAodTransitionViewModel.lockscreenAlpha,
+-                        occludedToDozingTransitionViewModel.lockscreenAlpha,
+-                        occludedToLockscreenTransitionViewModel.lockscreenAlpha,
+-                        occludedToPrimaryBouncerTransitionViewModel.lockscreenAlpha,
+-                        offToLockscreenTransitionViewModel.lockscreenAlpha,
+-                        primaryBouncerToAodTransitionViewModel.lockscreenAlpha,
+-                        primaryBouncerToDozingTransitionViewModel.lockscreenAlpha,
+-                        primaryBouncerToGoneTransitionViewModel.lockscreenAlpha,
+-                        primaryBouncerToLockscreenTransitionViewModel.lockscreenAlpha(viewState),
+-                        toLockscreenEndStateTransitionViewModel.lockscreenAlpha,
+-                        toAodEndStateTransitionViewModel.lockscreenAlpha,
+-                        toDozingEndStateTransitionViewModel.lockscreenAlpha,
++                        alphaOnShadeExpansion.dbg("alphaOnShadeExpansion"),
++                        keyguardInteractor.dismissAlpha.dbg("dismissAlpha"),
++                        alternateBouncerToAodTransitionViewModel.lockscreenAlpha(viewState)
++                            .dbg("altBouncerToAod"),
++                        alternateBouncerToDozingTransitionViewModel.lockscreenAlpha
++                            .dbg("altBouncerToDozing"),
++                        alternateBouncerToGoneTransitionViewModel.lockscreenAlpha(viewState)
++                            .dbg("altBouncerToGone"),
++                        alternateBouncerToLockscreenTransitionViewModel.lockscreenAlpha(viewState)
++                            .dbg("altBouncerToLockscreen"),
++                        alternateBouncerToPrimaryBouncerTransitionViewModel.lockscreenAlpha
++                            .dbg("altBouncerToPrimaryBouncer"),
++                        alternateBouncerToOccludedTransitionViewModel.lockscreenAlpha
++                            .dbg("altBouncerToOccluded"),
++                        aodToGoneTransitionViewModel.lockscreenAlpha(viewState).dbg("aodToGone"),
++                        aodToLockscreenTransitionViewModel.lockscreenAlpha(viewState)
++                            .dbg("aodToLockscreen"),
++                        aodToOccludedTransitionViewModel.lockscreenAlpha(viewState)
++                            .dbg("aodToOccluded"),
++                        aodToPrimaryBouncerTransitionViewModel.lockscreenAlpha
++                            .dbg("aodToPrimaryBouncer"),
++                        aodToGlanceableHubTransitionViewModel.lockscreenAlpha(viewState)
++                            .dbg("aodToGlanceableHub"),
++                        dozingToDreamingTransitionViewModel.lockscreenAlpha.dbg("dozingToDreaming"),
++                        dozingToGoneTransitionViewModel.lockscreenAlpha(viewState)
++                            .dbg("dozingToGone"),
++                        dozingToLockscreenAlpha(viewState).dbg("dozingToLockscreen"),
++                        dozingToOccludedTransitionViewModel.lockscreenAlpha(viewState)
++                            .dbg("dozingToOccluded"),
++                        dozingToPrimaryBouncerTransitionViewModel.lockscreenAlpha
++                            .dbg("dozingToPrimaryBouncer"),
++                        dreamingToAodTransitionViewModel.lockscreenAlpha.dbg("dreamingToAod"),
++                        dreamingToGoneTransitionViewModel.lockscreenAlpha.dbg("dreamingToGone"),
++                        dreamingToLockscreenTransitionViewModel.lockscreenAlpha
++                            .dbg("dreamingToLockscreen"),
++                        glanceableHubToDozingTransitionViewModel.lockscreenAlpha
++                            .dbg("glanceableHubToDozing"),
++                        glanceableHubToLockscreenTransitionViewModel.keyguardAlpha
++                            .dbg("glanceableHubToLockscreen"),
++                        glanceableHubToAodTransitionViewModel.lockscreenAlpha
++                            .dbg("glanceableHubToAod"),
++                        goneToAodTransitionViewModel.enterFromTopAnimationAlpha.dbg("goneToAod"),
++                        goneToDozingTransitionViewModel.lockscreenAlpha.dbg("goneToDozing"),
++                        goneToDreamingTransitionViewModel.lockscreenAlpha().dbg("goneToDreaming"),
++                        goneToLockscreenTransitionViewModel.lockscreenAlpha.dbg("goneToLockscreen"),
++                        lockscreenToAodTransitionViewModel.lockscreenAlpha(viewState)
++                            .dbg("lockscreenToAod"),
++                        lockscreenToAodTransitionViewModel.lockscreenAlphaOnFold
++                            .dbg("lockscreenToAodFold"),
++                        lockscreenToDozingTransitionViewModel.lockscreenAlpha
++                            .dbg("lockscreenToDozing"),
++                        lockscreenToDreamingTransitionViewModel.lockscreenAlpha
++                            .dbg("lockscreenToDreaming"),
++                        lockscreenToGlanceableHubTransitionViewModel.keyguardAlpha
++                            .dbg("lockscreenToGlanceableHub"),
++                        lockscreenToGoneTransitionViewModel.lockscreenAlpha(viewState)
++                            .dbg("lockscreenToGone"),
++                        lockscreenToOccludedTransitionViewModel.lockscreenAlpha(viewState)
++                            .dbg("lockscreenToOccluded"),
++                        lockscreenToPrimaryBouncerTransitionViewModel.lockscreenAlpha(viewState)
++                            .dbg("lockscreenToPrimaryBouncer"),
++                        occludedToAlternateBouncerTransitionViewModel.lockscreenAlpha
++                            .dbg("occludedToAltBouncer"),
++                        occludedToAodTransitionViewModel.lockscreenAlpha.dbg("occludedToAod"),
++                        occludedToDozingTransitionViewModel.lockscreenAlpha.dbg("occludedToDozing"),
++                        occludedToLockscreenTransitionViewModel.lockscreenAlpha
++                            .dbg("occludedToLockscreen"),
++                        occludedToPrimaryBouncerTransitionViewModel.lockscreenAlpha
++                            .dbg("occludedToPrimaryBouncer"),
++                        offToLockscreenTransitionViewModel.lockscreenAlpha.dbg("offToLockscreen"),
++                        primaryBouncerToAodTransitionViewModel.lockscreenAlpha
++                            .dbg("primaryBouncerToAod"),
++                        primaryBouncerToDozingTransitionViewModel.lockscreenAlpha
++                            .dbg("primaryBouncerToDozing"),
++                        primaryBouncerToGoneTransitionViewModel.lockscreenAlpha
++                            .dbg("primaryBouncerToGone"),
++                        primaryBouncerToLockscreenTransitionViewModel.lockscreenAlpha(viewState)
++                            .dbg("primaryBouncerToLockscreen"),
++                        toLockscreenEndStateTransitionViewModel.lockscreenAlpha
++                            .dbg("toLockscreenEnd"),
++                        toAodEndStateTransitionViewModel.lockscreenAlpha.dbg("toAodEnd"),
++                        toDozingEndStateTransitionViewModel.lockscreenAlpha.dbg("toDozingEnd"),
+                     )
+                     .onStart { emit(0f) },
+             ) { hideKeyguard, alpha ->
+-                if (hideKeyguard) {
+-                    0f
+-                } else {
+-                    alpha
+-                }
++                val result = if (hideKeyguard) 0f else alpha
++                android.util.Log.w(
++                    "KRVAlphaDebug",
++                    "alphaResult=$result hideKeyguard=$hideKeyguard merged=$alpha"
++                )
++                result
+             }
+             .distinctUntilChanged()
+             .dumpWhileCollecting("alpha")

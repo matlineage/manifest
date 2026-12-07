@@ -1,0 +1,1188 @@
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/KeyguardUnlockAnimationController.kt b/packages/SystemUI/src/com/android/systemui/keyguard/KeyguardUnlockAnimationController.kt
+index 2e1ae2ffbe3e..9d30884e0cb2 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/KeyguardUnlockAnimationController.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/KeyguardUnlockAnimationController.kt
+@@ -322,6 +322,14 @@ constructor(
+      * but then never animated.
+      */
+     private var launcherPreparedForUnlock = false
++    private var finishKeyguardExitToken: Any? = null
++    private var finishKeyguardExitRunnable: Runnable? = null
++
++    private fun invalidateFinishKeyguardExit(reason: String) {
++        finishKeyguardExitToken = null
++        finishKeyguardExitRunnable?.let { handler.removeCallbacks(it) }
++        finishKeyguardExitRunnable = null
++    }
+ 
+     /**
+      * Whether we decided in [prepareForInWindowLauncherAnimations] that we are able to and want to
+@@ -777,31 +785,41 @@ constructor(
+             fadeOutWallpaper()
+         }
+ 
+-        handler.postDelayed(
+-            {
+-                if (
+-                    keyguardViewMediator.get().isShowingAndNotOccluded &&
+-                        !keyguardStateController.isKeyguardGoingAway
+-                ) {
+-                    Log.e(
+-                        TAG,
+-                        "Finish keyguard exit animation delayed Runnable ran, but we are " +
+-                            "showing and not going away.",
+-                    )
+-                    return@postDelayed
+-                }
++        invalidateFinishKeyguardExit("schedule")
++        val token = Any()
++        finishKeyguardExitToken = token
++        val runnable = Runnable {
++            if (token !== finishKeyguardExitToken) {
++                return@Runnable
++            }
++            if (
++                keyguardViewMediator.get().isShowingAndNotOccluded &&
++                    !keyguardStateController.isKeyguardGoingAway
++            ) {
++                Log.e(
++                    TAG,
++                    "Finish keyguard exit animation delayed Runnable ran, but we are " +
++                        "showing and not going away.",
++                )
++                invalidateFinishKeyguardExit("stale-state")
++                keyguardViewMediator
++                    .get()
++                    .exitKeyguardAndFinishSurfaceBehindRemoteAnimation(true /* cancelled */)
++                return@Runnable
++            }
+ 
+-                if (openingWallpapers?.isNotEmpty() == true) {
+-                    fadeInWallpaper()
+-                    hideKeyguardViewAfterRemoteAnimation()
+-                } else {
+-                    keyguardViewMediator
+-                        .get()
+-                        .exitKeyguardAndFinishSurfaceBehindRemoteAnimation(false /* cancelled */)
+-                }
+-            },
+-            CANNED_UNLOCK_START_DELAY_MS,
+-        )
++            invalidateFinishKeyguardExit("run")
++            if (openingWallpapers?.isNotEmpty() == true) {
++                fadeInWallpaper()
++                hideKeyguardViewAfterRemoteAnimation()
++            } else {
++                keyguardViewMediator
++                    .get()
++                    .exitKeyguardAndFinishSurfaceBehindRemoteAnimation(false /* cancelled */)
++            }
++        }
++        finishKeyguardExitRunnable = runnable
++        handler.postDelayed(runnable, CANNED_UNLOCK_START_DELAY_MS)
+     }
+ 
+     /**
+@@ -1070,6 +1088,7 @@ constructor(
+      */
+     fun notifyFinishedKeyguardExitAnimation(showKeyguard: Boolean) {
+         // Cancel any pending actions.
++        invalidateFinishKeyguardExit("finished")
+         handler.removeCallbacksAndMessages(null)
+ 
+         // The lockscreen surface is gone, so it is now safe to re-show the smartspace.
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/AlternateBouncerToLockscreenTransitionViewModel.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/AlternateBouncerToLockscreenTransitionViewModel.kt
+index c6ba441b11e5..0658f5d6f775 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/AlternateBouncerToLockscreenTransitionViewModel.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/AlternateBouncerToLockscreenTransitionViewModel.kt
+@@ -50,6 +50,8 @@ constructor(
+             duration = 250.milliseconds,
+             onStart = { startAlpha = viewState.alpha() },
+             onStep = { MathUtils.lerp(startAlpha, 1f, it) },
++            onFinish = { 1f },
++            onCancel = { 1f },
+         )
+     }
+ 
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/AodToLockscreenTransitionViewModel.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/AodToLockscreenTransitionViewModel.kt
+index 3c35566af6dd..8cc7bc429fd7 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/AodToLockscreenTransitionViewModel.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/AodToLockscreenTransitionViewModel.kt
+@@ -106,7 +106,8 @@ constructor(shadeInteractor: ShadeInteractor, animationFlow: KeyguardTransitionA
+             duration = 167.milliseconds,
+             startTime = 67.milliseconds,
+             onStep = { it },
+-            onCancel = { 0f },
++            onCancel = { 1f },
++            onFinish = { 1f },
+         )
+ 
+     val deviceEntryBackgroundViewAlpha: Flow<Float> =
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/DozingToLockscreenTransitionViewModel.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/DozingToLockscreenTransitionViewModel.kt
+index 6f84b1a92445..3bdaf1a54629 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/DozingToLockscreenTransitionViewModel.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/DozingToLockscreenTransitionViewModel.kt
+@@ -50,7 +50,8 @@ constructor(
+         transitionAnimation.sharedFlow(
+             duration = 150.milliseconds,
+             onStep = { it },
+-            onCancel = { 0f },
++            onFinish = { 1f },
++            onCancel = { 1f },
+         )
+ 
+     // Show immediately to avoid what can appear to be a flicker on device wakeup
+@@ -63,6 +64,8 @@ constructor(
+             duration = FromDozingTransitionInteractor.TO_LOCKSCREEN_DURATION,
+             onStart = { startAlpha = viewState.alpha() },
+             onStep = { MathUtils.lerp(startAlpha, 1f, it) },
++            onFinish = { 1f },
++            onCancel = { 1f },
+         )
+     }
+ 
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/DreamingToLockscreenTransitionViewModel.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/DreamingToLockscreenTransitionViewModel.kt
+index 213d2dd594fd..aad05275ff83 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/DreamingToLockscreenTransitionViewModel.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/DreamingToLockscreenTransitionViewModel.kt
+@@ -77,6 +77,8 @@ constructor(animationFlow: KeyguardTransitionAnimationFlow) : DeviceEntryIconTra
+             startTime = 233.milliseconds,
+             duration = 250.milliseconds,
+             onStep = { it },
++            onFinish = { 1f },
++            onCancel = { 1f },
+         )
+ 
+     val shortcutsAlpha: Flow<Float> =
+@@ -84,7 +86,8 @@ constructor(animationFlow: KeyguardTransitionAnimationFlow) : DeviceEntryIconTra
+             startTime = 233.milliseconds,
+             duration = 250.milliseconds,
+             onStep = { it },
+-            onCancel = { 0f },
++            onFinish = { 1f },
++            onCancel = { 1f },
+         )
+ 
+     val deviceEntryBackgroundViewAlpha = transitionAnimation.immediatelyTransitionTo(1f)
+@@ -92,8 +95,9 @@ constructor(animationFlow: KeyguardTransitionAnimationFlow) : DeviceEntryIconTra
+         transitionAnimation.sharedFlow(
+             startTime = 233.milliseconds,
+             duration = 250.milliseconds,
+-            onCancel = { 1f },
+             onStep = { it },
++            onFinish = { 1f },
++            onCancel = { 1f },
+         )
+ 
+     val statusBarAlpha: Flow<Float> = lockscreenAlpha
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/GlanceableHubToLockscreenTransitionViewModel.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/GlanceableHubToLockscreenTransitionViewModel.kt
+index 52a0eed05e51..ae9ade68077e 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/GlanceableHubToLockscreenTransitionViewModel.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/GlanceableHubToLockscreenTransitionViewModel.kt
+@@ -118,7 +118,7 @@ constructor(
+                         }
+                     },
+                     onFinish = { 1f },
+-                    onCancel = { 0f },
++                    onCancel = { 1f },
+                     name = "GLANCEABLE_HUB->LOCKSCREEN: keyguardAlpha",
+                 )
+             }
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/GoneToLockscreenTransitionViewModel.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/GoneToLockscreenTransitionViewModel.kt
+index 09758231ef4d..f91205cb6dee 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/GoneToLockscreenTransitionViewModel.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/GoneToLockscreenTransitionViewModel.kt
+@@ -42,7 +42,12 @@ constructor(animationFlow: KeyguardTransitionAnimationFlow) : DeviceEntryIconTra
+             .setupWithoutSceneContainer(edge = Edge.create(from = GONE, to = LOCKSCREEN))
+ 
+     val shortcutsAlpha: Flow<Float> =
+-        transitionAnimation.sharedFlow(duration = 250.milliseconds, onStep = { it })
++        transitionAnimation.sharedFlow(
++            duration = 250.milliseconds,
++            onStep = { it },
++            onFinish = { 1f },
++            onCancel = { 1f },
++        )
+ 
+     val lockscreenAlpha: Flow<Float> = shortcutsAlpha
+ 
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/KeyguardRootViewModel.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/KeyguardRootViewModel.kt
+index 8b2ce1af2ec5..d21e4fc9843f 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/KeyguardRootViewModel.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/KeyguardRootViewModel.kt
+@@ -91,7 +91,7 @@ constructor(
+     private val dozeParameters: DozeParameters,
+     private val keyguardInteractor: KeyguardInteractor,
+     communalInteractor: CommunalInteractor,
+-    keyguardTransitionInteractor: KeyguardTransitionInteractor,
++    private val keyguardTransitionInteractor: KeyguardTransitionInteractor,
+     private val notificationsKeyguardInteractor: NotificationsKeyguardInteractor,
+     private val pulseExpansionInteractor: PulseExpansionInteractor,
+     notificationShadeWindowModel: NotificationShadeWindowModel,
+@@ -322,6 +322,9 @@ constructor(
+     fun alpha(viewState: ViewStateAccessor): Flow<Float> {
+         return combine(
+                 hideKeyguard,
++                keyguardTransitionInteractor.isFinishedIn(LOCKSCREEN),
++                keyguardTransitionInteractor.isInTransition,
++                alphaOnShadeExpansion,
+                 // The transitions are mutually exclusive, so they are safe to merge to get the last
+                 // value emitted by any of them. Do not add flows that cannot make this guarantee.
+                 merge(
+@@ -376,11 +379,13 @@ constructor(
+                         toDozingEndStateTransitionViewModel.lockscreenAlpha,
+                     )
+                     .onStart { emit(0f) },
+-            ) { hideKeyguard, alpha ->
+-                if (hideKeyguard) {
+-                    0f
+-                } else {
+-                    alpha
++            ) { hideKeyguard, isFinishedInLockscreen, isInTransition, shadeExpansionAlpha, alpha ->
++                when {
++                    hideKeyguard -> 0f
++                    // Settled, visible lockscreen: stale transition emissions must not hide it.
++                    // Preserve shade expansion dimming when active.
++                    isFinishedInLockscreen && !isInTransition && shadeExpansionAlpha >= 1f -> 1f
++                    else -> alpha.coerceIn(0f, 1f)
+                 }
+             }
+             .distinctUntilChanged()
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/LockscreenToAodTransitionViewModel.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/LockscreenToAodTransitionViewModel.kt
+index dc1bcd7cf634..920efff67a6f 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/LockscreenToAodTransitionViewModel.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/LockscreenToAodTransitionViewModel.kt
+@@ -63,8 +63,8 @@ constructor(
+         transitionAnimation.sharedFlowWithShade(
+             duration = 300.milliseconds,
+             onStep = { step, isShadeExpanded -> if (isShadeExpanded) 0f else 1 - step },
+-            onCancel = { 0f },
+             onFinish = { 0f },
++            onCancel = { 1f },
+         )
+ 
+     val shortcutsAlpha: Flow<Float> =
+@@ -82,6 +82,8 @@ constructor(
+                 duration = 500.milliseconds,
+                 onStart = { startAlpha = viewState.alpha() },
+                 onStep = { MathUtils.lerp(startAlpha, 1f, it) },
++                onFinish = { 1f },
++                onCancel = { 1f },
+             )
+             .transform { alpha ->
+                 val wakefulness = powerInteractor.detailedWakefulness.value
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/LockscreenToDreamingTransitionViewModel.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/LockscreenToDreamingTransitionViewModel.kt
+index 8995297a1c67..f5156a53d689 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/LockscreenToDreamingTransitionViewModel.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/LockscreenToDreamingTransitionViewModel.kt
+@@ -65,6 +65,8 @@ constructor(animationFlow: KeyguardTransitionAnimationFlow) : DeviceEntryIconTra
+         transitionAnimation.sharedFlowWithShade(
+             duration = 250.milliseconds,
+             onStep = { step, isShadeExpanded -> if (isShadeExpanded) 0f else 1f - step },
++            onFinish = { 0f },
++            onCancel = { 1f },
+         )
+ 
+     val shortcutsAlpha: Flow<Float> =
+@@ -79,7 +81,8 @@ constructor(animationFlow: KeyguardTransitionAnimationFlow) : DeviceEntryIconTra
+         transitionAnimation.sharedFlowWithShade(
+             duration = 250.milliseconds,
+             onStep = { step, isShadeExpanded -> if (isShadeExpanded) 0f else 1f - step },
+-            onCancel = { 0f },
++            onFinish = { 0f },
++            onCancel = { 1f },
+         )
+ 
+     // Fade out behind scrim as it's on top of the dream.
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/LockscreenToGoneTransitionViewModel.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/LockscreenToGoneTransitionViewModel.kt
+index d27d6efddac0..6322b3629db6 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/LockscreenToGoneTransitionViewModel.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/LockscreenToGoneTransitionViewModel.kt
+@@ -122,7 +122,7 @@ constructor(
+         transitionAnimation.sharedFlowWithShade(
+             duration = 600.milliseconds,
+             onStep = { step, isShadeExpanded -> if (isShadeExpanded) 0f else 1f - step },
+-            onCancel = { 0f },
+             onFinish = { 0f },
++            onCancel = { 1f },
+         )
+ }
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/LockscreenToOccludedTransitionViewModel.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/LockscreenToOccludedTransitionViewModel.kt
+index e8f41cd12f21..4186a8a6cc6c 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/LockscreenToOccludedTransitionViewModel.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/LockscreenToOccludedTransitionViewModel.kt
+@@ -103,6 +103,7 @@ constructor(
+         transitionAnimation.sharedFlowWithShade(
+             duration = 250.milliseconds,
+             onStep = { step, isShadeExpanded -> if (isShadeExpanded) 0f else 1f - step },
+-            onCancel = { 0f },
++            onFinish = { 0f },
++            onCancel = { 1f },
+         )
+ }
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/LockscreenToPrimaryBouncerTransitionViewModel.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/LockscreenToPrimaryBouncerTransitionViewModel.kt
+index 474152f90486..f872a9e7a93a 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/LockscreenToPrimaryBouncerTransitionViewModel.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/LockscreenToPrimaryBouncerTransitionViewModel.kt
+@@ -58,6 +58,7 @@ constructor(private val blurConfig: BlurConfig, animationFlow: KeyguardTransitio
+             // Rapid swipes to bouncer, and may end up skipping intermediate values that would've
+             // caused a complete fade out of lockscreen elements. Ensure it goes to 0f.
+             onFinish = { 0f },
++            onCancel = { 1f },
+         )
+ 
+     fun lockscreenAlpha(viewState: ViewStateAccessor): Flow<Float> {
+@@ -76,6 +77,7 @@ constructor(private val blurConfig: BlurConfig, animationFlow: KeyguardTransitio
+                 // would've caused a complete fade out of lockscreen elements. Ensure it goes to
+                 // 0f.
+                 onFinish = { 0f },
++                onCancel = { 1f },
+             )
+         }
+     }
+@@ -106,8 +108,8 @@ constructor(private val blurConfig: BlurConfig, animationFlow: KeyguardTransitio
+         transitionAnimation.sharedFlowWithShade(
+             duration = 250.milliseconds,
+             onStep = { step, isShadeExpanded -> if (isShadeExpanded) 0f else 1f - step },
+-            onCancel = { 0f },
+             onFinish = { 0f },
++            onCancel = { 1f },
+         )
+ 
+     override val windowBlurRadius: Flow<Float> =
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/OccludedToLockscreenTransitionViewModel.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/OccludedToLockscreenTransitionViewModel.kt
+index 47d0b44b610d..92114aa6297d 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/OccludedToLockscreenTransitionViewModel.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/OccludedToLockscreenTransitionViewModel.kt
+@@ -88,7 +88,8 @@ constructor(
+         transitionAnimation.sharedFlow(
+             duration = 250.milliseconds,
+             onStep = { it },
+-            onCancel = { 0f },
++            onFinish = { 1f },
++            onCancel = { 1f },
+         )
+ 
+     /** Lockscreen views alpha */
+@@ -98,6 +99,8 @@ constructor(
+                 startTime = 233.milliseconds,
+                 duration = 250.milliseconds,
+                 onStep = { it },
++                onFinish = { 1f },
++                onCancel = { 1f },
+             ),
+             // Required to fix a bug where the shade expands while lockscreenAlpha=1f, due to a call
+             // to setOccluded(false) triggering a reset() call in KeyguardViewMediator. The
+@@ -140,6 +143,7 @@ constructor(
+             startTime = 233.milliseconds,
+             duration = 250.milliseconds,
+             onStep = { it },
++            onFinish = { 1f },
+             onCancel = { 1f },
+         )
+ }
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/OffToLockscreenTransitionViewModel.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/OffToLockscreenTransitionViewModel.kt
+index b4acce66da4f..fdc6c8a66b75 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/OffToLockscreenTransitionViewModel.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/OffToLockscreenTransitionViewModel.kt
+@@ -48,6 +48,8 @@ constructor(animationFlow: KeyguardTransitionAnimationFlow) : DeviceEntryIconTra
+             duration = alphaDuration,
+             interpolator = EMPHASIZED_ACCELERATE,
+             onStep = { it },
++            onFinish = { 1f },
++            onCancel = { 1f },
+         )
+ 
+     val shortcutsAlpha: Flow<Float> = lockscreenAlpha
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/PrimaryBouncerToLockscreenTransitionViewModel.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/PrimaryBouncerToLockscreenTransitionViewModel.kt
+index a9d346705e0e..5167340c0aef 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/PrimaryBouncerToLockscreenTransitionViewModel.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/PrimaryBouncerToLockscreenTransitionViewModel.kt
+@@ -79,6 +79,8 @@ constructor(
+                     isQsExpanded = shadeInteractor.isQsExpanded.value
+                 },
+                 onStep = { if (isQsExpanded) null else MathUtils.lerp(currentAlpha, 1f, it) },
++                onFinish = { 1f },
++                onCancel = { 1f },
+             )
+         }
+     }
+diff --git a/packages/SystemUI/src/com/android/systemui/shade/NotificationPanelViewController.java b/packages/SystemUI/src/com/android/systemui/shade/NotificationPanelViewController.java
+index 90f9eeb1868e..25cfba07783b 100644
+--- a/packages/SystemUI/src/com/android/systemui/shade/NotificationPanelViewController.java
++++ b/packages/SystemUI/src/com/android/systemui/shade/NotificationPanelViewController.java
+@@ -548,14 +548,22 @@ public final class NotificationPanelViewController implements
+     /** Whether an instant expand request is currently pending and we are waiting for layout. */
+     private boolean mInstantExpanding;
+     private boolean mAnimateAfterExpanding;
++    private ViewTreeObserver.OnGlobalLayoutListener mInstantExpandLayoutListener;
++    private long mInstantExpandToken;
++    private int mInstantExpandRequestBarState = -1;
++    private boolean mInstantExpandRequestGoingToFullShade;
++    private boolean mInstantExpandAppliedStaleGuard;
+     private boolean mIsFlinging;
+     private String mViewName;
+     private float mInitialExpandY;
+     private float mInitialExpandX;
+     private boolean mTouchDisabled;
+     private boolean mInitialTouchFromKeyguard;
+-    /** Speed-up factor to be used when {@link #mFlingCollapseRunnable} runs the next time. */
++    /** Speed-up factor to be used when the delayed fling-collapse runnable runs next. */
+     private float mNextCollapseSpeedUpFactor = 1.0f;
++    private long mFlingCollapseToken;
++    private Runnable mFlingCollapseRunnable;
++    private Runnable mUnlockCollapseRunnable;
+     private boolean mGestureWaitForTouchSlop;
+     private boolean mIgnoreXTouchSlop;
+     private boolean mExpandLatencyTracking;
+@@ -568,8 +576,6 @@ public final class NotificationPanelViewController implements
+     private final PowerInteractor mPowerInteractor;
+     private final CoroutineDispatcher mMainDispatcher;
+     private final SplitShadeStateController mSplitShadeStateController;
+-    private final Runnable mFlingCollapseRunnable = () -> fling(0, false /* expand */,
+-            mNextCollapseSpeedUpFactor, false /* expandBecauseOfFalsing */);
+     private final Runnable mHeadsUpExistenceChangedRunnable = () -> {
+         setHeadsUpAnimatingAway(false);
+         updateExpansionAndVisibility();
+@@ -898,9 +904,17 @@ public final class NotificationPanelViewController implements
+                 instantCollapse();
+             } else {
+                 mView.animate().cancel();
+-                mView.postDelayed(() -> {
++                if (mUnlockCollapseRunnable != null) {
++                    mView.removeCallbacks(mUnlockCollapseRunnable);
++                }
++                mUnlockCollapseRunnable = () -> {
++                    mUnlockCollapseRunnable = null;
++                    if (isTracking() || mInstantExpanding) {
++                        return;
++                    }
+                     instantCollapse();
+-                }, unlockAnimationStartDelay);
++                };
++                mView.postDelayed(mUnlockCollapseRunnable, unlockAnimationStartDelay);
+             }
+         }
+     }
+@@ -1317,6 +1331,7 @@ public final class NotificationPanelViewController implements
+         if (!canBeCollapsed()) {
+             return;
+         }
++        mInstantExpandAppliedStaleGuard = false;
+ 
+         if (mQsController.getExpanded()) {
+             mQsController.setExpandImmediate(true);
+@@ -1332,6 +1347,20 @@ public final class NotificationPanelViewController implements
+             mUpdateFlingOnLayout = false;
+             if (delayed) {
+                 mNextCollapseSpeedUpFactor = speedUpFactor;
++                mFlingCollapseToken++;
++                final long token = mFlingCollapseToken;
++                final float collapseSpeedUpFactor = speedUpFactor;
++                mFlingCollapseRunnable = () -> {
++                    if (token != mFlingCollapseToken) {
++                        return;
++                    }
++                    if (!canBeCollapsed() || isTracking() || mInstantExpanding
++                            || mStatusBarStateController.goingToFullShade()) {
++                        return;
++                    }
++                    fling(0, false /* expand */, collapseSpeedUpFactor,
++                            false /* expandBecauseOfFalsing */);
++                };
+                 this.mView.postDelayed(mFlingCollapseRunnable, 120);
+             } else {
+                 fling(0, false /* expand */, speedUpFactor, false /* expandBecauseOfFalsing */);
+@@ -2008,7 +2037,11 @@ public final class NotificationPanelViewController implements
+         mMediaHierarchyManager.setCollapsingShadeFromQS(false);
+         mMediaHierarchyManager.setQsExpanded(mQsController.getExpanded());
+         if (isFullyCollapsed()) {
+-            DejankUtils.postAfterTraversal(() -> setListening(false));
++            DejankUtils.postAfterTraversal(() -> {
++                if (isFullyCollapsed() && !mInstantExpanding) {
++                    setListening(false);
++                }
++            });
+ 
+             // Workaround b/22639032: Make sure we invalidate something because else RenderThread
+             // thinks we are actually drawing a frame put in reality we don't, so RT doesn't go
+@@ -2043,10 +2076,17 @@ public final class NotificationPanelViewController implements
+ 
+     public void expand(boolean animate) {
+         if (isFullyCollapsed() || isCollapsing()) {
++            cancelPendingInstantExpand("expand/restart");
++            abortAnimations();
++            final long token = mInstantExpandToken;
++            final int requestBarState = mBarState;
++            final boolean requestGoingToFullShade = mStatusBarStateController.goingToFullShade();
+             mInstantExpanding = true;
+             mAnimateAfterExpanding = animate;
+             mUpdateFlingOnLayout = false;
+-            abortAnimations();
++            mInstantExpandRequestBarState = requestBarState;
++            mInstantExpandRequestGoingToFullShade = requestGoingToFullShade;
++            mInstantExpandAppliedStaleGuard = false;
+             if (isTracking()) {
+                 // The panel is expanded after this call.
+                 onTrackingStopped(true /* expands */);
+@@ -2057,30 +2097,79 @@ public final class NotificationPanelViewController implements
+             updateExpansionAndVisibility();
+             // Wait for window manager to pickup the change, so we know the maximum height of the
+             // panel then.
+-            this.mView.getViewTreeObserver().addOnGlobalLayoutListener(
++            final ViewTreeObserver.OnGlobalLayoutListener listener =
+                     new ViewTreeObserver.OnGlobalLayoutListener() {
+                         @Override
+                         public void onGlobalLayout() {
++                            if (mInstantExpandLayoutListener != this || mInstantExpandToken != token) {
++                                if (mView.getViewTreeObserver().isAlive()) {
++                                    mView.getViewTreeObserver().removeOnGlobalLayoutListener(
++                                            this);
++                                }
++                                return;
++                            }
+                             if (!mInstantExpanding) {
+-                                mView.getViewTreeObserver().removeOnGlobalLayoutListener(
+-                                        this);
++                                cancelPendingInstantExpand("stale-layout-not-expanding");
++                                return;
++                            }
++                            if (!mView.isAttachedToWindow()
++                                    || !mNotificationShadeWindowController.getWindowRootView()
++                                            .isVisibleToUser()) {
++                                // Keep waiting for a layout while the pending request is still
++                                // valid and the window is not yet visible.
++                                return;
++                            }
++                            if (mBarState == KEYGUARD
++                                    && !mStatusBarStateController.goingToFullShade()) {
++                                // Stale deferred expand: keyguard is active again and this was
++                                // not a full-shade transition. Do not force expansion.
++                                cancelPendingInstantExpand(
++                                        "stale-layout-keyguard-not-goingToFullShade");
+                                 return;
+                             }
+-                            if (mNotificationShadeWindowController.getWindowRootView()
+-                                    .isVisibleToUser()) {
+-                                mView.getViewTreeObserver().removeOnGlobalLayoutListener(
+-                                        this);
+-                                if (mAnimateAfterExpanding) {
+-                                    notifyExpandingStarted();
+-                                    mQsController.beginJankMonitoring(isFullyCollapsed());
+-                                    fling(0  /* expand */);
+-                                } else {
+-                                    setExpandedFraction(1f);
++                            if (requestGoingToFullShade) {
++                                // Full-shade intent must still be valid at apply time.
++                                // Allow completed full-shade end state (SHADE), but reject dropped
++                                // transitions (e.g. SHADE_LOCKED/KEYGUARD without goingToFullShade).
++                                if (!mStatusBarStateController.goingToFullShade()
++                                        && mBarState != SHADE) {
++                                    cancelPendingInstantExpand(
++                                            "stale-layout-fullshade-intent-lost");
++                                    return;
+                                 }
+-                                mInstantExpanding = false;
++                            } else {
++                                // Non-full-shade instant expand is only valid while still in a
++                                // compatible shade state and not entering/leaving keyguard/doze.
++                                if (mBarState != SHADE && mBarState != SHADE_LOCKED) {
++                                    cancelPendingInstantExpand(
++                                            "stale-layout-shade-intent-state-mismatch");
++                                    return;
++                                }
++                                if (mStatusBarStateController.goingToFullShade()) {
++                                    cancelPendingInstantExpand(
++                                            "stale-layout-shade-intent-goingToFullShade");
++                                    return;
++                                }
++                                if (mStatusBarStateController.isDozing()) {
++                                    cancelPendingInstantExpand(
++                                            "stale-layout-shade-intent-dozing");
++                                    return;
++                                }
++                            }
++                            final boolean animateAfterExpanding = mAnimateAfterExpanding;
++                            mInstantExpandAppliedStaleGuard = true;
++                            clearPendingInstantExpand("layout-apply");
++                            if (animateAfterExpanding) {
++                                notifyExpandingStarted();
++                                mQsController.beginJankMonitoring(isFullyCollapsed());
++                                fling(0  /* expand */);
++                            } else {
++                                setExpandedFraction(1f);
+                             }
+                         }
+-                    });
++                    };
++            mInstantExpandLayoutListener = listener;
++            this.mView.getViewTreeObserver().addOnGlobalLayoutListener(listener);
+             // Make sure a layout really happens.
+             this.mView.requestLayout();
+         }
+@@ -2120,6 +2209,11 @@ public final class NotificationPanelViewController implements
+ 
+     private void onTrackingStarted() {
+         endClosing();
++        cancelPendingInstantExpand("tracking-started");
++        if (mUnlockCollapseRunnable != null) {
++            mView.removeCallbacks(mUnlockCollapseRunnable);
++            mUnlockCollapseRunnable = null;
++        }
+         mShadeRepository.setLegacyShadeTracking(true);
+         if (mTrackingStartedListener != null) {
+             mTrackingStartedListener.onTrackingStarted();
+@@ -2263,6 +2357,10 @@ public final class NotificationPanelViewController implements
+     public void setBouncerShowing(boolean bouncerShowing) {
+         mBouncerShowing = bouncerShowing;
+         updateVisibility();
++        if (!bouncerShowing) {
++            resetStaleInstantExpandIfNeeded("bouncer-hidden");
++            restoreCollapsedKeyguardIfNeeded("bouncer-hidden");
++        }
+     }
+ 
+     private boolean shouldPanelBeVisible() {
+@@ -2446,6 +2544,7 @@ public final class NotificationPanelViewController implements
+         mStatusBarStateController.setAndInstrumentDozeAmount(mView, dozeAmount, animate);
+ 
+         updateKeyguardStatusViewAlignment();
++        resetStaleInstantExpandIfNeeded("setDozing");
+     }
+ 
+     @Override
+@@ -2908,6 +3007,7 @@ public final class NotificationPanelViewController implements
+     /** Called when a MotionEvent is about to trigger Shade expansion. */
+     private void startExpandMotion(float newX, float newY, boolean startTracking,
+             float expandedHeight) {
++        mInstantExpandAppliedStaleGuard = false;
+         if (Flags.bouncerUiRevamp()) {
+             mWindowRootViewBlurInteractor.setTrackingShadeMotion(true);
+         }
+@@ -2984,14 +3084,25 @@ public final class NotificationPanelViewController implements
+                             : (mKeyguardStateController.canDismissLockScreen()
+                                     ? UNLOCK : BOUNCER_UNLOCK);
+ 
++            // User gesture is taking over; stale deferred-expand marker is no longer relevant.
++            mInstantExpandAppliedStaleGuard = false;
+             // don't fling while in keyguard to avoid jump in shade expand animation;
+             // touch has been intercepted already so flinging here is redundant
++            boolean effectiveExpand = expand;
+             if (mBarState == KEYGUARD && mExpandedFraction >= 1.0) {
+                 mShadeLog.d("NPVC endMotionEvent - skipping fling on keyguard");
++            } else if (mBarState == KEYGUARD && !expand && !mStatusBarStateController.isDozing()
++                    && !mBouncerShowing) {
++                // Never collapse panel on keyguard swipe-up; keep expanded for bouncer.
++                mShadeLog.d("NPVC endMotionEvent - keeping keyguard panel expanded for bouncer");
++                if (mExpandedFraction < 1.0f) {
++                    setExpandedHeight(getMaxPanelHeight());
++                }
++                effectiveExpand = true;
+             } else {
+                 fling(vel, expand, isFalseTouch(x, y, interactionType));
+             }
+-            onTrackingStopped(expand);
++            onTrackingStopped(effectiveExpand);
+             mUpdateFlingOnLayout = expand && mPanelClosedOnDown && !mHasLayoutedSinceDown;
+             if (mUpdateFlingOnLayout) {
+                 mUpdateFlingVelocity = vel;
+@@ -3089,6 +3200,12 @@ public final class NotificationPanelViewController implements
+         float currentMaxPanelHeight = getMaxPanelHeight();
+ 
+         if (isFullyCollapsed()) {
++            // Normal keyguard is expanded; repair impossible collapsed-on-keyguard state.
++            if (mBarState == KEYGUARD && !mStatusBarStateController.goingToFullShade()
++                    && !isTracking() && !mBouncerShowing
++                    && !mStatusBarStateController.isDozing() && !isCollapsing()) {
++                setExpandedHeight(currentMaxPanelHeight);
++            }
+             return;
+         }
+ 
+@@ -3211,20 +3328,107 @@ public final class NotificationPanelViewController implements
+     }
+ 
+     public void instantCollapse() {
++        mInstantExpandAppliedStaleGuard = false;
+         abortAnimations();
+         setExpandedFraction(0f);
+         if (mExpanding) {
+             notifyExpandingFinished();
+         }
+         if (mInstantExpanding) {
+-            mInstantExpanding = false;
++            cancelPendingInstantExpand("instantCollapse");
+             updateExpansionAndVisibility();
+         }
+     }
+ 
+     private void abortAnimations() {
+         cancelHeightAnimator();
+-        mView.removeCallbacks(mFlingCollapseRunnable);
++        mFlingCollapseToken++;
++        if (mFlingCollapseRunnable != null) {
++            mView.removeCallbacks(mFlingCollapseRunnable);
++            mFlingCollapseRunnable = null;
++        }
++        if (mUnlockCollapseRunnable != null) {
++            mView.removeCallbacks(mUnlockCollapseRunnable);
++            mUnlockCollapseRunnable = null;
++        }
++    }
++
++    private void clearPendingInstantExpand(String reason) {
++        final boolean hadPending = mInstantExpanding || mAnimateAfterExpanding
++                || mUpdateFlingOnLayout || mInstantExpandLayoutListener != null;
++        if (mInstantExpandLayoutListener != null) {
++            if (mView.getViewTreeObserver().isAlive()) {
++                mView.getViewTreeObserver().removeOnGlobalLayoutListener(
++                        mInstantExpandLayoutListener);
++            }
++            mInstantExpandLayoutListener = null;
++        }
++        if (hadPending) {
++            mShadeLog.d("clearPendingInstantExpand: " + reason
++                    + " mInstantExpanding=" + mInstantExpanding
++                    + " mBarState=" + StatusBarState.toString(mBarState)
++                    + " reqBarState=" + (mInstantExpandRequestBarState == -1 ? "none"
++                            : StatusBarState.toString(mInstantExpandRequestBarState))
++                    + " reqGoingToFullShade=" + mInstantExpandRequestGoingToFullShade
++                    + " goingToFullShade=" + mStatusBarStateController.goingToFullShade());
++        }
++        mInstantExpanding = false;
++        mAnimateAfterExpanding = false;
++        mUpdateFlingOnLayout = false;
++        mInstantExpandRequestBarState = -1;
++        mInstantExpandRequestGoingToFullShade = false;
++        mInstantExpandToken++;
++    }
++
++    private void cancelPendingInstantExpand(String reason) {
++        mInstantExpandAppliedStaleGuard = false;
++        clearPendingInstantExpand(reason);
++    }
++
++    private void restoreCollapsedKeyguardIfNeeded(String reason) {
++        if (mBarState == KEYGUARD && !mStatusBarStateController.goingToFullShade()
++                && !isTracking() && !mBouncerShowing && isFullyCollapsed()
++                && !mStatusBarStateController.isDozing()) {
++            mShadeLog.d("restore-keyguard-expansion(" + reason + "): collapsed on keyguard"
++                    + " expandedFraction=" + mExpandedFraction
++                    + " expandedHeight=" + mExpandedHeight);
++            if (mExpanding) {
++                notifyExpandingFinished();
++            }
++            abortAnimations();
++            setExpandedHeight(getMaxPanelHeight());
++            updateExpansionAndVisibility();
++            updatePanelExpanded();
++        }
++    }
++
++    private void resetStaleInstantExpandIfNeeded(String reason) {
++        if (!mInstantExpandAppliedStaleGuard) {
++            return;
++        }
++        if (mBarState != KEYGUARD || mStatusBarStateController.goingToFullShade()) {
++            return;
++        }
++        if (isTracking() || mBouncerShowing) {
++            return;
++        }
++        mShadeLog.d("resetStaleInstantExpandIfNeeded: " + reason
++                + " expandedFraction=" + mExpandedFraction
++                + " expandedHeight=" + mExpandedHeight
++                + " collapsing=" + isCollapsing());
++        mInstantExpandAppliedStaleGuard = false;
++        clearPendingInstantExpand(reason);
++        abortAnimations();
++        if (mExpanding) {
++            notifyExpandingFinished();
++        }
++        if (isFullyCollapsed() && !mStatusBarStateController.isDozing()) {
++            // KEYGUARD && !goingToFullShade && !isTracking is already guaranteed here.
++            // Normal keyguard is expanded; restore via existing setter (no hardcoded 0/1).
++            setExpandedHeight(getMaxPanelHeight());
++        }
++        updateExpansionAndVisibility();
++        updatePanelExpanded();
+     }
+ 
+     private void setAnimator(ValueAnimator animator) {
+@@ -3571,6 +3775,26 @@ public final class NotificationPanelViewController implements
+             mBarState = statusBarState;
+             mQsController.setBarState(statusBarState);
+ 
++            if (mInstantExpanding) {
++                if (statusBarState == KEYGUARD && !goingToFullShade) {
++                    // A deferred instant expand is no longer valid once we are back on keyguard
++                    // without a full-shade transition.
++                    cancelPendingInstantExpand("state-changed-to-keyguard-not-goingToFullShade");
++                } else if (mInstantExpandRequestGoingToFullShade && !goingToFullShade
++                        && statusBarState != SHADE) {
++                    // Full-shade intent was cancelled before the deferred expand applied.
++                    // SHADE is the only completed full-shade end state.
++                    cancelPendingInstantExpand("state-changed-fullshade-intent-lost");
++                } else if (!mInstantExpandRequestGoingToFullShade
++                        && (statusBarState != SHADE && statusBarState != SHADE_LOCKED)) {
++                    cancelPendingInstantExpand("state-changed-shade-intent-state-mismatch");
++                } else if (!mInstantExpandRequestGoingToFullShade && goingToFullShade) {
++                    cancelPendingInstantExpand("state-changed-shade-intent-goingToFullShade");
++                }
++            }
++            resetStaleInstantExpandIfNeeded("state-changed-to-keyguard");
++            restoreCollapsedKeyguardIfNeeded("state-changed-to-keyguard");
++
+             boolean fromShadeToKeyguard = statusBarState == KEYGUARD
+                     && (oldState == SHADE || oldState == SHADE_LOCKED);
+             if (mSplitShadeEnabled && fromShadeToKeyguard) {
+@@ -3637,6 +3861,7 @@ public final class NotificationPanelViewController implements
+             mInterpolatedDarkAmount = amount;
+             mLinearDarkAmount = linearAmount;
+             positionClockAndNotifications();
++            resetStaleInstantExpandIfNeeded("doze-amount-changed");
+         }
+     }
+ 
+@@ -3655,11 +3880,21 @@ public final class NotificationPanelViewController implements
+ 
+     @Override
+     public void showAodUi() {
++        if (mCentralSurfaces.isDeviceInteractive()
++                || mBarState == SHADE
++                || mStatusBarStateController.goingToFullShade()) {
++            mShadeLog.d("showAodUi ignored: interactive="
++                    + mCentralSurfaces.isDeviceInteractive()
++                    + " barState=" + StatusBarState.toString(mBarState)
++                    + " goingToFullShade="
++                    + mStatusBarStateController.goingToFullShade());
++            return;
++        }
++        cancelPendingInstantExpand("showAodUi");
+         setDozing(true /* dozing */, false /* animate */);
+         mStatusBarStateController.setUpcomingState(KEYGUARD);
+         mStatusBarStateController.setState(KEYGUARD);
+         mStatusBarStateListener.onDozeAmountChanged(1f, 1f);
+-        setExpandedFraction(1f);
+     }
+ 
+     @Override
+@@ -3695,6 +3930,7 @@ public final class NotificationPanelViewController implements
+ 
+         @Override
+         public void onViewDetachedFromWindow(View v) {
++            cancelPendingInstantExpand("onViewDetachedFromWindow");
+             mContentResolver.unregisterContentObserver(mDoubleTapToSleepObserver);
+             mFragmentService.getFragmentHostManager(mView)
+                     .removeTagListener(QS.TAG, mQsController.getQsFragmentListener());
+@@ -3710,6 +3946,7 @@ public final class NotificationPanelViewController implements
+                 int oldTop, int oldRight, int oldBottom) {
+             DejankUtils.startDetectingBlockingIpcs("NVP#onLayout");
+             updateExpandedHeightToMaxHeight();
++            restoreCollapsedKeyguardIfNeeded("layout");
+             mHasLayoutedSinceDown = true;
+             if (mUpdateFlingOnLayout) {
+                 abortAnimations();
+@@ -3759,6 +3996,11 @@ public final class NotificationPanelViewController implements
+     @Override
+     public void cancelPendingCollapse() {
+         mView.removeCallbacks(mMaybeHideExpandedRunnable);
++        mFlingCollapseToken++;
++        if (mFlingCollapseRunnable != null) {
++            mView.removeCallbacks(mFlingCollapseRunnable);
++            mFlingCollapseRunnable = null;
++        }
+     }
+ 
+     private void onPanelStateChanged(@PanelState int state) {
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/phone/DozeScrimController.java b/packages/SystemUI/src/com/android/systemui/statusbar/phone/DozeScrimController.java
+index be398548d91b..c1efce988edb 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/phone/DozeScrimController.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/phone/DozeScrimController.java
+@@ -41,6 +41,8 @@ public class DozeScrimController implements StateListener {
+     private boolean mDozing;
+     private DozeHost.PulseCallback mPulseCallback;
+     private int mPulseReason;
++    private long mPulseToken;
++    private long mScheduledPulseToken;
+ 
+     private final ScrimController.Callback mScrimCallback = new ScrimController.Callback() {
+         @Override
+@@ -71,6 +73,9 @@ public class DozeScrimController implements StateListener {
+             // Dock also controls the time out by self.
+             if (mPulseReason != DozeLog.PULSE_REASON_NOTIFICATION
+                     && mPulseReason != DozeLog.PULSE_REASON_DOCKING) {
++                mScheduledPulseToken = ++mPulseToken;
++                mHandler.removeCallbacks(mPulseOut);
++                mHandler.removeCallbacks(mPulseOutExtended);
+                 mHandler.postDelayed(mPulseOut, mDozeParameters.getPulseVisibleDuration());
+                 mHandler.postDelayed(mPulseOutExtended,
+                         mDozeParameters.getPulseVisibleDurationExtended());
+@@ -144,6 +149,9 @@ public class DozeScrimController implements StateListener {
+             // Dock also controls the time out by itself.
+             if (mPulseReason != DozeLog.PULSE_REASON_NOTIFICATION
+                     && mPulseReason != DozeLog.PULSE_REASON_DOCKING) {
++                mScheduledPulseToken = ++mPulseToken;
++                mHandler.removeCallbacks(mPulseOut);
++                mHandler.removeCallbacks(mPulseOutExtended);
+                 mHandler.postDelayed(mPulseOut, mDozeParameters.getPulseVisibleDuration());
+                 mHandler.postDelayed(mPulseOutExtended,
+                         mDozeParameters.getPulseVisibleDurationExtended());
+@@ -152,6 +160,8 @@ public class DozeScrimController implements StateListener {
+     }
+ 
+     public void pulseOutNow() {
++        // Allow explicit pulse-out for the active pulse; stale delayed callbacks stay no-ops.
++        mScheduledPulseToken = mPulseToken;
+         mPulseOut.run();
+     }
+ 
+@@ -171,6 +181,7 @@ public class DozeScrimController implements StateListener {
+      * When pulsing, cancel any timeouts that would take you out of the pulsing state.
+      */
+     public void cancelPendingPulseTimeout() {
++        mPulseToken++;
+         mHandler.removeCallbacks(mPulseOut);
+         mHandler.removeCallbacks(mPulseOutExtended);
+     }
+@@ -178,13 +189,19 @@ public class DozeScrimController implements StateListener {
+     private void cancelPulsing() {
+         if (mPulseCallback != null) {
+             mDozeLog.tracePulseEvent("cancel", mDozing, mPulseReason);
+-            mHandler.removeCallbacks(mPulseOut);
+-            mHandler.removeCallbacks(mPulseOutExtended);
++        }
++        mPulseToken++;
++        mHandler.removeCallbacks(mPulseOut);
++        mHandler.removeCallbacks(mPulseOutExtended);
++        if (mPulseCallback != null) {
+             pulseFinished();
+         }
+     }
+ 
+     private void pulseFinished() {
++        mPulseToken++;
++        mHandler.removeCallbacks(mPulseOut);
++        mHandler.removeCallbacks(mPulseOutExtended);
+         if (mPulseCallback != null) {
+             mDozeLog.tracePulseFinish();
+             mPulseCallback.onPulseFinished();
+@@ -195,6 +212,9 @@ public class DozeScrimController implements StateListener {
+     private final Runnable mPulseOutExtended = new Runnable() {
+         @Override
+         public void run() {
++            if (mScheduledPulseToken != mPulseToken) {
++                return;
++            }
+             mHandler.removeCallbacks(mPulseOut);
+             mPulseOut.run();
+         }
+@@ -203,10 +223,15 @@ public class DozeScrimController implements StateListener {
+     private final Runnable mPulseOut = new Runnable() {
+         @Override
+         public void run() {
++            if (mScheduledPulseToken != mPulseToken) {
++                return;
++            }
+             mHandler.removeCallbacks(mPulseOut);
+             mHandler.removeCallbacks(mPulseOutExtended);
+             mDozeLog.tracePulseEvent("out", mDozing, mPulseReason);
+-            if (!mDozing) return;
++            if (!mDozing || mPulseCallback == null) {
++                return;
++            }
+             pulseFinished();
+         }
+     };
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/phone/ScrimController.java b/packages/SystemUI/src/com/android/systemui/statusbar/phone/ScrimController.java
+index 433bccf4c010..5eea025477ec 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/phone/ScrimController.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/phone/ScrimController.java
+@@ -291,6 +291,7 @@ public class ScrimController implements ViewTreeObserver.OnPreDrawListener, Dump
+     // Scrim blanking callbacks
+     private Runnable mPendingFrameCallback;
+     private Runnable mBlankingTransitionRunnable;
++    private long mBlankingTransitionToken;
+ 
+     private final WakeLock mWakeLock;
+     private boolean mWakeLockHeld;
+@@ -687,7 +688,8 @@ public class ScrimController implements ViewTreeObserver.OnPreDrawListener, Dump
+             mScrimBehind.removeCallbacks(mPendingFrameCallback);
+             mPendingFrameCallback = null;
+         }
+-        if (mHandler.hasCallbacks(mBlankingTransitionRunnable)) {
++        if (mBlankingTransitionRunnable != null) {
++            mBlankingTransitionToken++;
+             mHandler.removeCallbacks(mBlankingTransitionRunnable);
+             mBlankingTransitionRunnable = null;
+         }
+@@ -1633,9 +1635,16 @@ public class ScrimController implements ViewTreeObserver.OnPreDrawListener, Dump
+                 mScreenBlankingCallbackCalled = true;
+             }
+ 
++            final long blankingToken = ++mBlankingTransitionToken;
+             mBlankingTransitionRunnable = () -> {
++                if (blankingToken != mBlankingTransitionToken) {
++                    return;
++                }
+                 mBlankingTransitionRunnable = null;
+                 mPendingFrameCallback = null;
++                if (!mBlankScreen) {
++                    return;
++                }
+                 mBlankScreen = false;
+                 // Try again.
+                 updateScrims();
+@@ -1751,7 +1760,11 @@ public class ScrimController implements ViewTreeObserver.OnPreDrawListener, Dump
+         if (mHandler.hasCallbacks(mBlankingTransitionRunnable)) {
+             debugLog("Shorter blanking because screen turned on. All good.");
+             mHandler.removeCallbacks(mBlankingTransitionRunnable);
+-            mBlankingTransitionRunnable.run();
++            final Runnable runnable = mBlankingTransitionRunnable;
++            mBlankingTransitionRunnable = null;
++            if (runnable != null) {
++                runnable.run();
++            }
+         }
+     }
+ 
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/phone/StatusBarKeyguardViewManager.java b/packages/SystemUI/src/com/android/systemui/statusbar/phone/StatusBarKeyguardViewManager.java
+index be4c8ea08e51..3f40c2664701 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/phone/StatusBarKeyguardViewManager.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/phone/StatusBarKeyguardViewManager.java
+@@ -1339,8 +1339,11 @@ public class StatusBarKeyguardViewManager implements RemoteInputController.Callb
+     }
+ 
+     public void onKeyguardFadedAway() {
+-        mNotificationContainer.postDelayed(() -> mNotificationShadeWindowController
+-                        .setKeyguardFadingAway(false), 100);
++        mNotificationContainer.postDelayed(() -> {
++            if (!mKeyguardStateController.isKeyguardFadingAway()) {
++                mNotificationShadeWindowController.setKeyguardFadingAway(false);
++            }
++        }, 100);
+         mShadeLockscreenInteractor.resetViewGroupFade();
+         mCentralSurfaces.finishKeyguardFadingAway();
+         mBiometricUnlockController.finishKeyguardFadingAway();
+@@ -1485,6 +1488,9 @@ public class StatusBarKeyguardViewManager implements RemoteInputController.Callb
+         @Override
+         public void run() {
+             SceneContainerFlag.assertInLegacyMode();
++            if (SceneContainerFlag.isEnabled()) {
++                return;
++            }
+             NavigationBarView view = mCentralSurfaces.getNavigationBarView();
+             if (view != null) {
+                 view.setVisibility(View.VISIBLE);
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/phone/UnlockedScreenOffAnimationController.kt b/packages/SystemUI/src/com/android/systemui/statusbar/phone/UnlockedScreenOffAnimationController.kt
+index cd137c0b5f5b..9474d4888679 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/phone/UnlockedScreenOffAnimationController.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/phone/UnlockedScreenOffAnimationController.kt
+@@ -116,10 +116,41 @@ constructor(
+     // FrameCallback used to delay starting the light reveal animation until the next frame
+     private val startLightRevealCallback =
+         namedRunnable("startLightReveal") {
++            if (!canStartLightReveal()) {
++                return@namedRunnable
++            }
+             lightRevealAnimationPlaying = true
+             lightRevealAnimator.start()
+         }
+ 
++    private var showAodUiRunnable: Runnable? = null
++    private var screenOffAnimationToken: Any? = null
++
++    private fun invalidateScreenOffAnimation(reason: String) {
++        screenOffAnimationToken = null
++        shouldAnimateInKeyguard = false
++        DejankUtils.removeCallbacks(startLightRevealCallback)
++        showAodUiRunnable?.let { handler.removeCallbacks(it) }
++        showAodUiRunnable = null
++    }
++
++    private fun canStartLightReveal(): Boolean {
++        return screenOffAnimationToken != null &&
++            decidedToAnimateGoingToSleep == true &&
++            shouldAnimateInKeyguard &&
++            !powerManager.isInteractive(Display.DEFAULT_DISPLAY) &&
++            shouldPlayUnlockedScreenOffAnimation()
++    }
++
++    private fun canShowAodUi(token: Any?): Boolean {
++        return token != null &&
++            token === screenOffAnimationToken &&
++            decidedToAnimateGoingToSleep == true &&
++            shouldAnimateInKeyguard &&
++            !powerManager.isInteractive(Display.DEFAULT_DISPLAY) &&
++            shouldPlayUnlockedScreenOffAnimation()
++    }
++
+     private val animatorDurationScaleObserver =
+         object : ContentObserver(null) {
+             override fun onChange(selfChange: Boolean) {
+@@ -159,13 +190,12 @@ constructor(
+         // Waking up, so reset this flag.
+         decidedToAnimateGoingToSleep = null
+ 
+-        shouldAnimateInKeyguard = false
+-        DejankUtils.removeCallbacks(startLightRevealCallback)
++        invalidateScreenOffAnimation("started-waking-up")
+         lightRevealAnimator.cancel()
+-        handler.removeCallbacksAndMessages(null)
+     }
+ 
+     override fun onFinishedWakingUp() {
++        invalidateScreenOffAnimation("finished-waking-up")
+         // If we can't control the screen off animation, we shouldn't mess with the
+         // CentralSurfaces's keyguard state unnecessarily.
+         if (dozeParameters.get().canControlUnlockedScreenOff()) {
+@@ -182,7 +212,11 @@ constructor(
+ 
+     override fun startAnimation(): Boolean {
+         if (shouldPlayUnlockedScreenOffAnimation()) {
++            showAodUiRunnable?.let { handler.removeCallbacks(it) }
++            DejankUtils.removeCallbacks(startLightRevealCallback)
+             decidedToAnimateGoingToSleep = true
++            val token = Any()
++            screenOffAnimationToken = token
+ 
+             shouldAnimateInKeyguard = !dozeParameters.get().isMinModeActive()
+             if (shouldAnimateInKeyguard) {
+@@ -198,26 +232,24 @@ constructor(
+             // chance of missing the first frame, so to mitigate this we should start the animation
+             // on the next frame.
+             DejankUtils.postAfterTraversal(startLightRevealCallback)
+-            handler.postDelayed(
+-                {
+-                    // Only run this callback if the device is sleeping (not interactive). This
+-                    // callback is removed in onStartedWakingUp, but since that event is
+-                    // asynchronously dispatched, a race condition could make it possible for this
+-                    // callback to be run as the device is waking up. That results in the AOD UI
+-                    // being shown while we wake up, with unpredictable consequences.
+-                    if (
+-                        !powerManager.isInteractive(Display.DEFAULT_DISPLAY) &&
+-                            shouldAnimateInKeyguard
+-                    ) {
+-                        shadeLockscreenInteractorLazy.get().showAodUi()
++
++            val showAodUiRunnable =
++                namedRunnable("showAodUiAfterScreenOff") {
++                    if (!canShowAodUi(token)) {
++                        return@namedRunnable
+                     }
+-                },
++                    shadeLockscreenInteractorLazy.get().showAodUi()
++                }
++            this.showAodUiRunnable = showAodUiRunnable
++            handler.postDelayed(
++                showAodUiRunnable,
+                 (ANIMATE_IN_KEYGUARD_DELAY * animatorDurationScale).toLong(),
+             )
+ 
+             return true
+         } else {
+             decidedToAnimateGoingToSleep = false
++            invalidateScreenOffAnimation("startAnimation-not-allowed")
+             return false
+         }
+     }

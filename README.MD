@@ -29,6 +29,8 @@ Features / Changes (from LineageOS):
 * Fix ellipsizing bug in clock app (extra cities in clock app ellipsized when app was opened with a visually shorter time than current).
 * Time zones on lockscreen clock.
 * (TEST) Turn on seconds in statusbar by default.
+* More deterministic lockscreen animations, prevents a bug where the clock shows up invisible in rare situations.
+
 * LMODroid's default keyboard which has swipe.
 	* Add multi-language suggestion/correction/swiping.
 	* Add indonesian dictionary.
@@ -49,8 +51,6 @@ Features / Changes (from LineageOS):
 
 Future plans / Goals:
 * faster unlock (on phones i own, apparently it's quite device specific)
-* extra timezones on lock screen clock, maybe weather too, some way
-* show seconds on statusbar clocks by default?
 * notification count with statusbar icons (crdroid implmentation seems to work on redmi)
 * GSI build (allegedly just gsi_arm64 target)
 * make font menu item in mat extras show which font is selected
@@ -63,15 +63,42 @@ Future plans / Goals:
 * we broke the large "dynamic" clock, remove or fix? 
 	display-> lock screen -> dynamic clock    but also   wallpaper&style->clock->large clock
 * add clock providers for world time etc on lock screen
-* changing widget related settings in clock app updates slow, fix
-* add lockscreen timezone clocks thing to mat extras
+* add lockscreen timezone clocks thing to mat extras (or clock app because the timezones are there?)
 * put timezone clock as default
 * should we just have one lockscreen clock and allow settings like enable/disable TZ and seconds?
 * make lock after screen timeout be immediate
-* just remove clock from themepicker entirely?
+* just remove clock from themepicker entirely? or make timezoned clock default?
 	remove all provisioning for clock face width, color, size, large clock can go, remove unnecessary code
 * perhaps just have the option for timezones on LS in clock app since it is how TZ are picked?
-* lock relock lock relock causes the clock to disappear sometimes, wtf?
+* display time with seconds in clock app itself is on by default or no? we should put it if not
+* lockscreen clock with seconds is sometimes cut off, should be wider
+* faster animationscale default
+
+* There is a bug that has the clock refuse to come up when locked and quickly awoken (did we cause it?).
+	To reproduce:
+		adb shell svc power stayon usb
+		#if ! ( adb shell dumpsys power | grep 'mWakefulness=Awake' ); then adb shell input keyevent 26; sleep 2; fi; while true; do adb shell input keyevent 26; sleep "$(awk 'BEGIN{srand(); print 0.25+rand()}')"; adb shell input keyevent 26; sleep 2; if ( adb shell dumpsys activity service SystemUIService | grep -B2 -A15 "KeyguardRootViewModel"|grep alpha=0\\\.0 ); then break; fi; done
+		adb shell "if ! ( dumpsys power | grep 'mWakefulness=Awake' ); then input keyevent 26; sleep 2; fi; while true; do input keyevent 26; sleep $(awk 'BEGIN{srand(); print 0.25+rand()}'); input keyevent 26; sleep 2; if ( dumpsys activity service SystemUIService | grep -B2 -A15 "KeyguardRootViewModel"|grep alpha=0\\\.0 ); then break; fi; done"
+		adb shell svc power stayon false
+	The bots think it is because of the animations, where a pending callback from locking the screen fires after unlocking.
+		Animation/alpha system (SystemUI keyguard)
+		State machine / steps: KeyguardTransitionRepository + KeyguardTransitionInteractor emit TransitionStep(from,to,value,STARTED/RUNNING/CANCELED/FINISHED,ownerName) (keyguard/domain/interactor/..., keyguard/shared/model/...).
+		Step -> animated values: KeyguardTransitionAnimationFlow (keyguard/ui/KeyguardTransitionAnimationFlow.kt) subscribes to an edge and maps steps to values via onStep/onStart/onCancel/onFinish; default cancel/finish emit nothing.
+		Per-transition viewmodels: *To*TransitionViewModel classes under keyguard/ui/viewmodel/ (e.g. DozingToLockscreenTransitionViewModel.kt, AodToLockscreenTransitionViewModel.kt, LockscreenToDozingTransitionViewModel.kt, OffToLockscreenTransitionViewModel.kt, ToLockscreenEndStateTransitionViewModel.kt, DozingTransitionFlows.kt) provide alpha/translation/etc. for specific transitions.
+		Root alpha composition: KeyguardRootViewModel.kt computes keyguard root alpha as:
+		if hideKeyguard true -> 0f (hidden for GONE/occluded/communal/min-mode/OFF-early cases)
+		else last-writer-wins merge(...) of alphaOnShadeExpansion + keyguardInteractor.dismissAlpha + all transition alpha flows.
+		Apply to view: KeyguardRootViewBinder.kt (keyguard/ui/binder/KeyguardRootViewBinder.kt) collects viewModel.alpha(...) and sets keyguard_root_view alpha; also sets visibility INVISIBLE when shadeInteractor.isAnyFullyExpanded.
+		Shade/expansion side
+		NotificationPanelViewController.java (shade/NotificationPanelViewController.java) owns panel expansion (setExpandedHeightInternal -> sets mExpandedFraction and calls mShadeRepository.setLegacyShadeExpansion(...)).
+		ShadeRepositoryImpl / shade interactors expose legacyShadeExpansion, qsExpansion, lockscreenShadeExpansion; isAnyFullyExpanded drives keyguard-root visibility/alpha behavior.
+		Issue (proven)
+		Symptom: lockscreen clock/indications disappear; keyguard_root_view effectively hidden. Dumpsys showed KeyguardRootViewModel.alpha=0.0, legacyShadeExpansion=1.0, lockscreenShadeExpansion=0.0, qsExpansion=0.0, NPVC mBarState=KEYGUARD, mExpandedFraction=1.0, goingToFullShade=false, transitions around canceled LOCKSCREEN->DOZING then DOZING->LOCKSCREEN FINISHED.
+		Proven caller (stack trace): NotificationPanelViewController$8.onGlobalLayout (deferred instant-expand listener) -> setExpandedFraction(1f) -> setExpandedHeightInternal() while on KEYGUARD and not going to full shade. This leaves legacy shade fully expanded, which hides keyguard root.
+		Separate observed case also exists: alpha dropped to 0 with expansions 0 during dream/wake (hideKeyguard/stale alpha-source candidate), not the same as expansion case.
+	Perhaps we should just kick out all animations except moving notifications and keyguard by swiping.
+		Don't forget to also have the swapping thing that has "text on lockscreen" and "charging" somehow static but visible.
+
 
 latinime
 * should we just have a multilanguage as a language option instead of allowing all languages with a priority one when in multi mode?

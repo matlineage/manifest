@@ -1,0 +1,751 @@
+diff --git a/packages/SystemUI/customization/src/com/android/systemui/shared/clocks/controller/WorldClockFlexViewGroupController.kt b/packages/SystemUI/customization/src/com/android/systemui/shared/clocks/controller/WorldClockFlexViewGroupController.kt
+index 48045d7af9d4..9cc00c82c757 100644
+--- a/packages/SystemUI/customization/src/com/android/systemui/shared/clocks/controller/WorldClockFlexViewGroupController.kt
++++ b/packages/SystemUI/customization/src/com/android/systemui/shared/clocks/controller/WorldClockFlexViewGroupController.kt
+@@ -131,29 +131,22 @@ class WorldClockFlexViewGroupController(
+         clockView: View,
+         isPreview: Boolean,
+     ) {
+-        if (worldClockList.id == View.NO_ID) {
+-            worldClockList.id = View.generateViewId()
++        // Keep a stable ID; a generated/NO_ID here causes other sections to lose track of the
++        // view and can leave it unconstrained (y=0) during quick lock/wake transitions.
++        if (worldClockList.id == View.NO_ID || worldClockList.id != ClocksR.id.lockscreen_world_clock_rows) {
++            worldClockList.id = ClocksR.id.lockscreen_world_clock_rows
+         }
+-        constraints.constrainWidth(worldClockList.id, 0)
+-        constraints.constrainHeight(worldClockList.id, ConstraintSet.WRAP_CONTENT)
+-        constraints.connect(
+-            worldClockList.id,
+-            ConstraintSet.START,
+-            ConstraintSet.PARENT_ID,
+-            ConstraintSet.START,
+-            clockCtx.resources.getDimensionPixelSize(
+-                com.android.systemui.customization.clocks.R.dimen.clock_padding_start
+-            ),
+-        )
+-        constraints.connect(
+-            worldClockList.id,
+-            ConstraintSet.END,
+-            ConstraintSet.PARENT_ID,
+-            ConstraintSet.END,
++
++        val wcId = worldClockList.id
++        val paddingStart =
+             clockCtx.resources.getDimensionPixelSize(
+                 com.android.systemui.customization.clocks.R.dimen.clock_padding_start
+-            ),
+-        )
++            )
++        constraints.constrainWidth(wcId, 0)
++        constraints.constrainHeight(wcId, ConstraintSet.WRAP_CONTENT)
++        constraints.connect(wcId, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START, paddingStart)
++        constraints.connect(wcId, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END, paddingStart)
++
+         var anchorId = 0
+         if (!isPreview) {
+             for (name in arrayOf("keyguard_slice_view", "bc_smartspace_view", "date_smartspace_view")) {
+@@ -176,33 +169,24 @@ class WorldClockFlexViewGroupController(
+                 }
+             }
+         }
++
+         val topMargin =
+             clockCtx.resources.getDimensionPixelSize(
+                 com.android.systemui.customization.clocks.R.dimen.world_clock_list_top_margin
+             )
++        val fallbackAnchor = if (clockView.id != View.NO_ID) clockView.id else ConstraintSet.PARENT_ID
++        val fallbackSide = if (clockView.id != View.NO_ID) ConstraintSet.BOTTOM else ConstraintSet.TOP
++        val topAnchor = if (anchorId != 0) anchorId else fallbackAnchor
++        val topSide = if (anchorId != 0) ConstraintSet.BOTTOM else fallbackSide
++        constraints.connect(wcId, ConstraintSet.TOP, topAnchor, topSide, topMargin)
+         if (anchorId != 0) {
+-            constraints.connect(
+-                worldClockList.id,
+-                ConstraintSet.TOP,
+-                anchorId,
+-                ConstraintSet.BOTTOM,
+-                topMargin,
+-            )
+             constraints.setGoneMargin(
+-                worldClockList.id,
++                wcId,
+                 ConstraintSet.TOP,
+                 clockCtx.resources.getDimensionPixelSize(
+                     com.android.systemui.customization.clocks.R.dimen.small_clock_height
+                 ),
+             )
+-        } else {
+-            constraints.connect(
+-                worldClockList.id,
+-                ConstraintSet.TOP,
+-                clockView.id,
+-                ConstraintSet.BOTTOM,
+-                topMargin,
+-            )
+         }
+     }
+ 
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/binder/KeyguardClockViewBinder.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/binder/KeyguardClockViewBinder.kt
+index 0148ecb3b73d..0040db881c87 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/binder/KeyguardClockViewBinder.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/binder/KeyguardClockViewBinder.kt
+@@ -63,6 +63,11 @@ object KeyguardClockViewBinder {
+         aodBurnInViewModel: AodBurnInViewModel,
+     ): DisposableHandle {
+         val disposables = DisposableHandles()
++        var lastClock: ClockController? = null
++        disposables +=
++            DisposableHandle {
++                cleanupClockViews(lastClock, keyguardRootView, viewModel.burnInLayer)
++            }
+         disposables +=
+             keyguardRootView.repeatWhenAttached {
+                 repeatOnLifecycle(Lifecycle.State.CREATED) {
+@@ -75,8 +80,6 @@ object KeyguardClockViewBinder {
+         disposables +=
+             keyguardRootView.repeatWhenAttached {
+                 repeatOnLifecycle(Lifecycle.State.CREATED) {
+-                    // When changing to new clock, we need to remove old views from burnInLayer
+-                    var lastClock: ClockController? = null
+                     launch {
+                             viewModel.currentClock.collect { currentClock ->
+                                 if (lastClock != currentClock) {
+@@ -86,9 +89,11 @@ object KeyguardClockViewBinder {
+                                         viewModel.burnInLayer,
+                                     )
+                                     lastClock = currentClock
++                                    addClockViews(currentClock, keyguardRootView)
++                                } else {
++                                    addClockViewsIfMissing(currentClock, keyguardRootView)
+                                 }
+ 
+-                                addClockViews(currentClock, keyguardRootView)
+                                 updateBurnInLayer(
+                                     keyguardRootView,
+                                     viewModel,
+@@ -98,10 +103,6 @@ object KeyguardClockViewBinder {
+                                 currentClock?.apply { eventListeners.fire { onChangeComplete() } }
+                             }
+                         }
+-                        .invokeOnCompletion {
+-                            cleanupClockViews(lastClock, keyguardRootView, viewModel.burnInLayer)
+-                            lastClock = null
+-                        }
+ 
+                     launch {
+                         viewModel.clockSize.collect { clockSize ->
+@@ -243,6 +244,20 @@ object KeyguardClockViewBinder {
+         }
+     }
+ 
++    @VisibleForTesting
++    fun addClockViewsIfMissing(clockController: ClockController?, rootView: ConstraintLayout) {
++        clockController?.let { clock ->
++            (clock.smallClock.layout.views + clock.largeClock.layout.views).forEach {
++                if (it.parent !== rootView) {
++                    if (it.parent != null) {
++                        (it.parent as ViewGroup).removeView(it)
++                    }
++                    rootView.addView(it).apply { it.visibility = INVISIBLE }
++                }
++            }
++        }
++    }
++
+     @VisibleForTesting
+     fun addClockViews(clockController: ClockController?, rootView: ConstraintLayout) {
+         // We'll collect the same clock when exiting wallpaper picker without changing clock
+@@ -276,5 +291,10 @@ object KeyguardClockViewBinder {
+                 ?: run { TransitionManager.beginDelayedTransition(rootView, defaultTransition) }
+         }
+         constraintSet.applyTo(rootView)
++        clockSection.keyguardClockViewModel.currentClock.value?.let { clock ->
++            (clock.smallClock.layout.views + clock.largeClock.layout.views).forEach {
++                it.transitionAlpha = 1f
++            }
++        }
+     }
+ }
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/binder/KeyguardRootViewBinder.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/binder/KeyguardRootViewBinder.kt
+index 08a0e5c0f41a..bde66564754f 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/binder/KeyguardRootViewBinder.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/binder/KeyguardRootViewBinder.kt
+@@ -329,6 +329,10 @@ object KeyguardRootViewBinder {
+ 
+                     launch {
+                         shadeInteractor.isAnyFullyExpanded.collect { isFullyAnyExpanded ->
++                            android.util.Log.w(
++                                "KeyguardRootViewBinder",
++                                "invisibleClockDebug isAnyFullyExpanded=$isFullyAnyExpanded",
++                            )
+                             view.visibility =
+                                 if (isFullyAnyExpanded) {
+                                     INVISIBLE
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/view/layout/sections/ClockSection.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/view/layout/sections/ClockSection.kt
+index e6d812549913..adf770c79499 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/view/layout/sections/ClockSection.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/view/layout/sections/ClockSection.kt
+@@ -69,7 +69,7 @@ class ClockSection
+ @Inject
+ constructor(
+     private val clockInteractor: KeyguardClockInteractor,
+-    protected val keyguardClockViewModel: KeyguardClockViewModel,
++    val keyguardClockViewModel: KeyguardClockViewModel,
+     @ShadeDisplayAware private val context: Context,
+     val blueprintInteractor: Lazy<KeyguardBlueprintInteractor>,
+     private val rootViewModel: KeyguardRootViewModel,
+@@ -120,6 +120,10 @@ constructor(
+             setVisibility(getNonTargetClockFace(clock).views, GONE)
+             setAlpha(getTargetClockFace(clock).views, 1F)
+             setAlpha(getNonTargetClockFace(clock).views, 0F)
++            // Reset transitionAlpha to avoid Fade/TransitionManager leaks leaving the clock
++            // invisible (present in hierarchy, bounds intact, but transitionAlpha=0).
++            getTargetClockFace(clock).views.forEach { it.transitionAlpha = 1f }
++            getNonTargetClockFace(clock).views.forEach { it.transitionAlpha = 1f }
+ 
+             if (!keyguardClockViewModel.isLargeClockVisible.value) {
+                 if (keyguardClockViewModel.shouldDateWeatherBeBelowSmallClock.value) {
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/view/layout/sections/transitions/ClockSizeTransition.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/view/layout/sections/transitions/ClockSizeTransition.kt
+index 26b06656d4c5..4739dc27362c 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/view/layout/sections/transitions/ClockSizeTransition.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/view/layout/sections/transitions/ClockSizeTransition.kt
+@@ -27,6 +27,8 @@ import android.transition.TransitionValues
+ import android.view.View
+ import android.view.ViewGroup
+ import android.view.ViewTreeObserver.OnPreDrawListener
++import androidx.constraintlayout.widget.ConstraintLayout
++import androidx.constraintlayout.widget.ConstraintSet
+ import com.android.app.animation.Interpolators
+ import com.android.systemui.customization.clocks.ClockLogger.Companion.getVisText
+ import com.android.systemui.keyguard.ui.view.layout.blueprints.transitions.IntraBlueprintTransition
+@@ -246,17 +248,47 @@ class ClockSizeTransition(
+                     }
+                 )
+ 
++                var cancelled = false
+                 val listener =
+                     object : AnimatorListenerAdapter() {
++                        override fun onAnimationCancel(anim: Animator) {
++                            cancelled = true
++                        }
++
+                         override fun onAnimationStart(anim: Animator) {
+                             assignAnimValues("start", 0f, from.visibility, log = true)
+                         }
+ 
+                         override fun onAnimationEnd(anim: Animator) {
+-                            assignAnimValues("end", 1f, to.visibility, log = true)
+-                            if (sendToBack) to.view.translationZ = 0f
+-
+-                            // This removal is effectively redundant with the one in onTransitionEnd
++                            var desiredVis: Int? = null
++                            if (from.visibility != to.visibility) {
++                                try {
++                                    val parent = to.view.parent as? ConstraintLayout
++                                    if (parent != null && to.view.id != View.NO_ID) {
++                                        val current = ConstraintSet()
++                                        current.clone(parent)
++                                        desiredVis = current.getVisibility(to.view.id)
++                                    }
++                                } catch (_: Exception) {}
++                            }
++
++                            when {
++                                desiredVis != null && desiredVis != to.visibility -> {
++                                    to.view.setVisibility(desiredVis)
++                                    to.view.setAlpha(if (desiredVis == View.VISIBLE) 1f else 0f)
++                                }
++                                !cancelled || desiredVis == to.visibility -> {
++                                    assignAnimValues("end", 1f, to.visibility, log = true)
++                                    if (sendToBack) to.view.translationZ = 0f
++                                }
++                                else -> {
++                                    // Cancelled and we couldn't confirm the desired state.
++                                    // Avoid leaving the view stuck at mid-fade alpha.
++                                    to.view.setAlpha(1f)
++                                }
++                            }
++
++                            // This removal is effectively redundant with the onTransitionEnd cleanup
+                             // but prevents the predraw listener from leaking the entire view tree.
+                             to.view.viewTreeObserver.removeOnPreDrawListener(predrawCallback)
+                         }
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/DozingTransitionFlows.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/DozingTransitionFlows.kt
+index fe35626c6a2a..9d81e6e1e14d 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/DozingTransitionFlows.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/DozingTransitionFlows.kt
+@@ -59,12 +59,27 @@ constructor(
+      */
+     fun lockscreenAlpha(from: KeyguardState?): Flow<Float> {
+         return keyguardTransitionInteractor.startedKeyguardTransitionStep
+-            .filter { from == null || it.from == from }
+-            .flatMapLatest {
+-                if (it.to == DOZING) {
++            .filter { step ->
++                val matchesFromToDozing = (from == null || step.from == from) && step.to == DOZING
++                val matchesReturnFromDozing =
++                    step.from == DOZING && (from == null || step.to == from)
++                matchesFromToDozing || matchesReturnFromDozing
++            }
++            .flatMapLatest { step ->
++                if (step.to == DOZING && (from == null || step.from == from)) {
+                     keyguardInteractor.dozeTransitionModel
+                         .map { dozeModel -> dozeModel.to.lockscreenAlpha() }
+                         .filterNotNull()
++                } else if (step.from == DOZING) {
++                    // Returning from DOZING: lockscreen is fully visible on LOCKSCREEN, hidden
++                    // otherwise. This also recovers from a canceled from->DOZING transition that
++                    // left the alpha stuck at 0f.
++                    val value = if (step.to == LOCKSCREEN) 1f else 0f
++                    android.util.Log.w(
++                        "KRVAlphaDebug",
++                        "DozingTransitionFlows.lockscreenAlpha from=$from step=${step.from}->${step.to} emit=$value"
++                    )
++                    flowOf(value)
+                 } else {
+                     emptyFlow()
+                 }
+@@ -102,22 +117,33 @@ constructor(
+      */
+     private fun nonAuthUIAlpha(from: KeyguardState?, useDelay: Boolean): Flow<Float> {
+         return keyguardTransitionInteractor.startedKeyguardTransitionStep
+-            .filter { from == null || it.from == from }
++            .filter { step ->
++                val matchesFromToDozing = (from == null || step.from == from) && step.to == DOZING
++                val matchesReturnFromDozing =
++                    step.from == DOZING && (from == null || step.to == from)
++                matchesFromToDozing || matchesReturnFromDozing
++            }
+             .flatMapLatest { startedKeyguardTransitionStep ->
+-                if (startedKeyguardTransitionStep.to == DOZING) {
++                if (
++                    startedKeyguardTransitionStep.to == DOZING &&
++                        (from == null || startedKeyguardTransitionStep.from == from)
++                ) {
+                     keyguardInteractor.dozeTransitionModel
+                         .map { dozeModel -> dozeModel.to.nonAuthUIAlpha() }
+                         .filterNotNull()
+                         .distinctUntilChanged()
+                 } else if (
+-                    SceneContainerFlag.isEnabled &&
+-                        startedKeyguardTransitionStep.from == DOZING &&
++                    startedKeyguardTransitionStep.from == DOZING &&
+                         startedKeyguardTransitionStep.to != KeyguardState.UNDEFINED
+                 ) {
+                     // When transitioning out of DOZING, we always want nonAuthUIAlpha to end
+-                    // up at 1f. Though, this doesn't matter if we're changing scenes
+-                    // (KeyguardState.UNDEFINED) because the views will rebind.
+-                    if (startedKeyguardTransitionStep.to == LOCKSCREEN) {
++                    // up at 1f. This also recovers from a canceled from->DOZING transition that
++                    // left the alpha stuck at 0f. When SceneContainer is enabled, preserve the
++                    // dozing->lockscreen delay animation.
++                    if (
++                        SceneContainerFlag.isEnabled &&
++                            startedKeyguardTransitionStep.to == LOCKSCREEN
++                    ) {
+                         dozingToLockscreenTransitionAnimation.sharedFlow(
+                             duration = 150.milliseconds,
+                             startTime = if (useDelay) 50.milliseconds else 0.milliseconds,
+@@ -126,6 +152,10 @@ constructor(
+                             onCancel = { 1f },
+                         )
+                     } else {
++                        android.util.Log.w(
++                            "KRVAlphaDebug",
++                            "DozingTransitionFlows.nonAuthUIAlpha from=$from step=${startedKeyguardTransitionStep.from}->${startedKeyguardTransitionStep.to} emit=1f"
++                        )
+                         flowOf(1f)
+                     }
+                 } else {
+diff --git a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/KeyguardRootViewModel.kt b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/KeyguardRootViewModel.kt
+index 8b2ce1af2ec5..18db0b2a1075 100644
+--- a/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/KeyguardRootViewModel.kt
++++ b/packages/SystemUI/src/com/android/systemui/keyguard/ui/viewmodel/KeyguardRootViewModel.kt
+@@ -76,6 +76,7 @@ import kotlinx.coroutines.flow.emptyFlow
+ import kotlinx.coroutines.flow.filter
+ import kotlinx.coroutines.flow.flatMapLatest
+ import kotlinx.coroutines.flow.flowOf
++import kotlinx.coroutines.flow.onEach
+ import kotlinx.coroutines.flow.map
+ import kotlinx.coroutines.flow.merge
+ import kotlinx.coroutines.flow.onStart
+@@ -216,6 +217,7 @@ constructor(
+                 }
+             }
+             .distinctUntilChanged()
++            .dumpWhileCollecting("alphaOnShadeExpansion")
+ 
+     /**
+      * Keyguard should not show in any of the following conditions:
+@@ -238,6 +240,7 @@ constructor(
+                 .map { it == 1f }
+                 .onStart { emit(false) },
+         )
++            .dumpWhileCollecting("hideKeyguard")
+ 
+     private val zoomOutFromGlanceableHub: Flow<Float> =
+         if (!Flags.gestureBetweenHubAndLockscreenMotion()) {
+@@ -320,68 +323,107 @@ constructor(
+ 
+     /** An observable for the alpha level for the entire keyguard root view. */
+     fun alpha(viewState: ViewStateAccessor): Flow<Float> {
++        fun Flow<Float>.dbg(name: String): Flow<Float> =
++            onEach { android.util.Log.w("KRVAlphaDebug", "$name=$it") }
++
+         return combine(
+-                hideKeyguard,
++                hideKeyguard.onEach {
++                    android.util.Log.w("KRVAlphaDebug", "hideKeyguard=$it")
++                },
+                 // The transitions are mutually exclusive, so they are safe to merge to get the last
+                 // value emitted by any of them. Do not add flows that cannot make this guarantee.
+                 merge(
+-                        alphaOnShadeExpansion,
+-                        keyguardInteractor.dismissAlpha,
+-                        alternateBouncerToAodTransitionViewModel.lockscreenAlpha(viewState),
+-                        alternateBouncerToDozingTransitionViewModel.lockscreenAlpha,
+-                        alternateBouncerToGoneTransitionViewModel.lockscreenAlpha(viewState),
+-                        alternateBouncerToLockscreenTransitionViewModel.lockscreenAlpha(viewState),
+-                        alternateBouncerToPrimaryBouncerTransitionViewModel.lockscreenAlpha,
+-                        alternateBouncerToOccludedTransitionViewModel.lockscreenAlpha,
+-                        aodToGoneTransitionViewModel.lockscreenAlpha(viewState),
+-                        aodToLockscreenTransitionViewModel.lockscreenAlpha(viewState),
+-                        aodToOccludedTransitionViewModel.lockscreenAlpha(viewState),
+-                        aodToPrimaryBouncerTransitionViewModel.lockscreenAlpha,
+-                        aodToGlanceableHubTransitionViewModel.lockscreenAlpha(viewState),
+-                        dozingToDreamingTransitionViewModel.lockscreenAlpha,
+-                        dozingToGoneTransitionViewModel.lockscreenAlpha(viewState),
+-                        dozingToLockscreenAlpha(viewState),
+-                        dozingToOccludedTransitionViewModel.lockscreenAlpha(viewState),
+-                        dozingToPrimaryBouncerTransitionViewModel.lockscreenAlpha,
+-                        dreamingToAodTransitionViewModel.lockscreenAlpha,
+-                        dreamingToGoneTransitionViewModel.lockscreenAlpha,
+-                        dreamingToLockscreenTransitionViewModel.lockscreenAlpha,
+-                        glanceableHubToDozingTransitionViewModel.lockscreenAlpha,
+-                        glanceableHubToLockscreenTransitionViewModel.keyguardAlpha,
+-                        glanceableHubToAodTransitionViewModel.lockscreenAlpha,
+-                        goneToAodTransitionViewModel.enterFromTopAnimationAlpha,
+-                        goneToDozingTransitionViewModel.lockscreenAlpha,
+-                        goneToDreamingTransitionViewModel.lockscreenAlpha(),
+-                        goneToLockscreenTransitionViewModel.lockscreenAlpha,
+-                        lockscreenToAodTransitionViewModel.lockscreenAlpha(viewState),
+-                        lockscreenToAodTransitionViewModel.lockscreenAlphaOnFold,
+-                        lockscreenToDozingTransitionViewModel.lockscreenAlpha,
+-                        lockscreenToDreamingTransitionViewModel.lockscreenAlpha,
+-                        lockscreenToGlanceableHubTransitionViewModel.keyguardAlpha,
+-                        lockscreenToGoneTransitionViewModel.lockscreenAlpha(viewState),
+-                        lockscreenToOccludedTransitionViewModel.lockscreenAlpha(viewState),
+-                        lockscreenToPrimaryBouncerTransitionViewModel.lockscreenAlpha(viewState),
+-                        occludedToAlternateBouncerTransitionViewModel.lockscreenAlpha,
+-                        occludedToAodTransitionViewModel.lockscreenAlpha,
+-                        occludedToDozingTransitionViewModel.lockscreenAlpha,
+-                        occludedToLockscreenTransitionViewModel.lockscreenAlpha,
+-                        occludedToPrimaryBouncerTransitionViewModel.lockscreenAlpha,
+-                        offToLockscreenTransitionViewModel.lockscreenAlpha,
+-                        primaryBouncerToAodTransitionViewModel.lockscreenAlpha,
+-                        primaryBouncerToDozingTransitionViewModel.lockscreenAlpha,
+-                        primaryBouncerToGoneTransitionViewModel.lockscreenAlpha,
+-                        primaryBouncerToLockscreenTransitionViewModel.lockscreenAlpha(viewState),
+-                        toLockscreenEndStateTransitionViewModel.lockscreenAlpha,
+-                        toAodEndStateTransitionViewModel.lockscreenAlpha,
+-                        toDozingEndStateTransitionViewModel.lockscreenAlpha,
++                        alphaOnShadeExpansion.dbg("alphaOnShadeExpansion"),
++                        keyguardInteractor.dismissAlpha.dbg("dismissAlpha"),
++                        alternateBouncerToAodTransitionViewModel.lockscreenAlpha(viewState)
++                            .dbg("altBouncerToAod"),
++                        alternateBouncerToDozingTransitionViewModel.lockscreenAlpha
++                            .dbg("altBouncerToDozing"),
++                        alternateBouncerToGoneTransitionViewModel.lockscreenAlpha(viewState)
++                            .dbg("altBouncerToGone"),
++                        alternateBouncerToLockscreenTransitionViewModel.lockscreenAlpha(viewState)
++                            .dbg("altBouncerToLockscreen"),
++                        alternateBouncerToPrimaryBouncerTransitionViewModel.lockscreenAlpha
++                            .dbg("altBouncerToPrimaryBouncer"),
++                        alternateBouncerToOccludedTransitionViewModel.lockscreenAlpha
++                            .dbg("altBouncerToOccluded"),
++                        aodToGoneTransitionViewModel.lockscreenAlpha(viewState).dbg("aodToGone"),
++                        aodToLockscreenTransitionViewModel.lockscreenAlpha(viewState)
++                            .dbg("aodToLockscreen"),
++                        aodToOccludedTransitionViewModel.lockscreenAlpha(viewState)
++                            .dbg("aodToOccluded"),
++                        aodToPrimaryBouncerTransitionViewModel.lockscreenAlpha
++                            .dbg("aodToPrimaryBouncer"),
++                        aodToGlanceableHubTransitionViewModel.lockscreenAlpha(viewState)
++                            .dbg("aodToGlanceableHub"),
++                        dozingToDreamingTransitionViewModel.lockscreenAlpha.dbg("dozingToDreaming"),
++                        dozingToGoneTransitionViewModel.lockscreenAlpha(viewState)
++                            .dbg("dozingToGone"),
++                        dozingToLockscreenAlpha(viewState).dbg("dozingToLockscreen"),
++                        dozingToOccludedTransitionViewModel.lockscreenAlpha(viewState)
++                            .dbg("dozingToOccluded"),
++                        dozingToPrimaryBouncerTransitionViewModel.lockscreenAlpha
++                            .dbg("dozingToPrimaryBouncer"),
++                        dreamingToAodTransitionViewModel.lockscreenAlpha.dbg("dreamingToAod"),
++                        dreamingToGoneTransitionViewModel.lockscreenAlpha.dbg("dreamingToGone"),
++                        dreamingToLockscreenTransitionViewModel.lockscreenAlpha
++                            .dbg("dreamingToLockscreen"),
++                        glanceableHubToDozingTransitionViewModel.lockscreenAlpha
++                            .dbg("glanceableHubToDozing"),
++                        glanceableHubToLockscreenTransitionViewModel.keyguardAlpha
++                            .dbg("glanceableHubToLockscreen"),
++                        glanceableHubToAodTransitionViewModel.lockscreenAlpha
++                            .dbg("glanceableHubToAod"),
++                        goneToAodTransitionViewModel.enterFromTopAnimationAlpha.dbg("goneToAod"),
++                        goneToDozingTransitionViewModel.lockscreenAlpha.dbg("goneToDozing"),
++                        goneToDreamingTransitionViewModel.lockscreenAlpha().dbg("goneToDreaming"),
++                        goneToLockscreenTransitionViewModel.lockscreenAlpha.dbg("goneToLockscreen"),
++                        lockscreenToAodTransitionViewModel.lockscreenAlpha(viewState)
++                            .dbg("lockscreenToAod"),
++                        lockscreenToAodTransitionViewModel.lockscreenAlphaOnFold
++                            .dbg("lockscreenToAodFold"),
++                        lockscreenToDozingTransitionViewModel.lockscreenAlpha
++                            .dbg("lockscreenToDozing"),
++                        lockscreenToDreamingTransitionViewModel.lockscreenAlpha
++                            .dbg("lockscreenToDreaming"),
++                        lockscreenToGlanceableHubTransitionViewModel.keyguardAlpha
++                            .dbg("lockscreenToGlanceableHub"),
++                        lockscreenToGoneTransitionViewModel.lockscreenAlpha(viewState)
++                            .dbg("lockscreenToGone"),
++                        lockscreenToOccludedTransitionViewModel.lockscreenAlpha(viewState)
++                            .dbg("lockscreenToOccluded"),
++                        lockscreenToPrimaryBouncerTransitionViewModel.lockscreenAlpha(viewState)
++                            .dbg("lockscreenToPrimaryBouncer"),
++                        occludedToAlternateBouncerTransitionViewModel.lockscreenAlpha
++                            .dbg("occludedToAltBouncer"),
++                        occludedToAodTransitionViewModel.lockscreenAlpha.dbg("occludedToAod"),
++                        occludedToDozingTransitionViewModel.lockscreenAlpha.dbg("occludedToDozing"),
++                        occludedToLockscreenTransitionViewModel.lockscreenAlpha
++                            .dbg("occludedToLockscreen"),
++                        occludedToPrimaryBouncerTransitionViewModel.lockscreenAlpha
++                            .dbg("occludedToPrimaryBouncer"),
++                        offToLockscreenTransitionViewModel.lockscreenAlpha.dbg("offToLockscreen"),
++                        primaryBouncerToAodTransitionViewModel.lockscreenAlpha
++                            .dbg("primaryBouncerToAod"),
++                        primaryBouncerToDozingTransitionViewModel.lockscreenAlpha
++                            .dbg("primaryBouncerToDozing"),
++                        primaryBouncerToGoneTransitionViewModel.lockscreenAlpha
++                            .dbg("primaryBouncerToGone"),
++                        primaryBouncerToLockscreenTransitionViewModel.lockscreenAlpha(viewState)
++                            .dbg("primaryBouncerToLockscreen"),
++                        toLockscreenEndStateTransitionViewModel.lockscreenAlpha
++                            .dbg("toLockscreenEnd"),
++                        toAodEndStateTransitionViewModel.lockscreenAlpha.dbg("toAodEnd"),
++                        toDozingEndStateTransitionViewModel.lockscreenAlpha.dbg("toDozingEnd"),
+                     )
+                     .onStart { emit(0f) },
+             ) { hideKeyguard, alpha ->
+-                if (hideKeyguard) {
+-                    0f
+-                } else {
+-                    alpha
+-                }
++                val result = if (hideKeyguard) 0f else alpha
++                android.util.Log.w(
++                    "KRVAlphaDebug",
++                    "alphaResult=$result hideKeyguard=$hideKeyguard merged=$alpha"
++                )
++                result
+             }
+             .distinctUntilChanged()
+             .dumpWhileCollecting("alpha")
+diff --git a/packages/SystemUI/src/com/android/systemui/shade/NotificationPanelViewController.java b/packages/SystemUI/src/com/android/systemui/shade/NotificationPanelViewController.java
+index 90f9eeb1868e..98a3c4f77d7e 100644
+--- a/packages/SystemUI/src/com/android/systemui/shade/NotificationPanelViewController.java
++++ b/packages/SystemUI/src/com/android/systemui/shade/NotificationPanelViewController.java
+@@ -672,8 +672,20 @@ public final class NotificationPanelViewController implements
+         keyguardStateController.addCallback(new KeyguardStateController.Callback() {
+             @Override
+             public void onKeyguardFadingAwayChanged() {
++                Log.w(TAG, "invisibleClockDebug onKeyguardFadingAwayChanged"
++                        + " barState=" + mBarState
++                        + " fraction=" + mExpandedFraction);
+                 updateExpandedHeightToMaxHeight();
+             }
++
++            @Override
++            public void onKeyguardShowingChanged() {
++                Log.w(TAG, "invisibleClockDebug onKeyguardShowingChanged"
++                        + " barState=" + mBarState
++                        + " expanded=" + isPanelExpanded()
++                        + " fraction=" + mExpandedFraction
++                        + " tracking=" + isTracking(), new Throwable());
++            }
+         });
+         mAmbientState = ambientState;
+         mView = view;
+@@ -3042,6 +3054,11 @@ public final class NotificationPanelViewController implements
+ 
+     private void fling(float vel, boolean expand, float collapseSpeedUpFactor,
+             boolean expandBecauseOfFalsing) {
++        Log.w(TAG, "invisibleClockDebug fling vel=" + vel
++                + " expand=" + expand
++                + " barState=" + mBarState
++                + " fraction=" + mExpandedFraction
++                + " tracking=" + isTracking(), new Throwable());
+         float target = expand ? getMaxPanelTransitionDistance() : 0;
+         if (!expand) {
+             setClosing(true);
+@@ -3106,6 +3123,14 @@ public final class NotificationPanelViewController implements
+             return;
+         }
+ 
++        // On KEYGUARD, snapping to max panel height fully expands the lockscreen shade.
++        // Only do this when we're legitimately transitioning to the full shade; otherwise a
++        // spurious NSSL height change during lock/wake can leave the panel/qs expansion at 1f,
++        // making isAnyFullyExpanded true and hiding keyguard_root_view.
++        if (mBarState == KEYGUARD && !mStatusBarStateController.goingToFullShade()) {
++            return;
++        }
++
+         setExpandedHeight(currentMaxPanelHeight);
+     }
+ 
+@@ -3140,6 +3165,19 @@ public final class NotificationPanelViewController implements
+             if (!SceneContainerFlag.isEnabled()) {
+                 mAmbientState.setExpansionFraction(mExpandedFraction);
+             }
++            Log.w(TAG, "invisibleClockDebug setExpandedHeightInternal"
++                    + " barState=" + mBarState
++                    + " fraction=" + mExpandedFraction
++                    + " height=" + mExpandedHeight
++                    + " rawH=" + h
++                    + " tracking=" + isTracking()
++                    + " collapsing=" + isCollapsing()
++                    + " goingToFullShade=" + mStatusBarStateController.goingToFullShade());
++            if (mBarState == KEYGUARD && mExpandedFraction > 0f) {
++                Log.w(TAG, "invisibleClockDebug expandedOnKeyguard"
++                        + " fraction=" + mExpandedFraction
++                        + " height=" + mExpandedHeight, new Throwable());
++            }
+             onHeightUpdated(mExpandedHeight);
+             updateExpansionAndVisibility();
+         });
+@@ -3211,6 +3249,9 @@ public final class NotificationPanelViewController implements
+     }
+ 
+     public void instantCollapse() {
++        Log.w(TAG, "invisibleClockDebug instantCollapse barState=" + mBarState
++                + " fraction=" + mExpandedFraction
++                + " tracking=" + isTracking());
+         abortAnimations();
+         setExpandedFraction(0f);
+         if (mExpanding) {
+@@ -3570,6 +3611,12 @@ public final class NotificationPanelViewController implements
+             // TODO: maybe add a listener for barstate
+             mBarState = statusBarState;
+             mQsController.setBarState(statusBarState);
++            Log.w(TAG, "invisibleClockDebug onStateChanged old=" + oldState
++                    + " new=" + statusBarState
++                    + " expanded=" + isPanelExpanded()
++                    + " fraction=" + mExpandedFraction
++                    + " tracking=" + isTracking()
++                    + " goingToFullShade=" + goingToFullShade);
+ 
+             boolean fromShadeToKeyguard = statusBarState == KEYGUARD
+                     && (oldState == SHADE || oldState == SHADE_LOCKED);
+diff --git a/packages/SystemUI/src/com/android/systemui/shade/data/repository/ShadeRepository.kt b/packages/SystemUI/src/com/android/systemui/shade/data/repository/ShadeRepository.kt
+index c6dd221650ea..2ab98582d81a 100644
+--- a/packages/SystemUI/src/com/android/systemui/shade/data/repository/ShadeRepository.kt
++++ b/packages/SystemUI/src/com/android/systemui/shade/data/repository/ShadeRepository.kt
+@@ -325,6 +325,11 @@ constructor(@Background val backgroundScope: CoroutineScope, dumpManager: DumpMa
+ 
+     @Deprecated("Should only be called by NPVC and tests")
+     override fun setLegacyShadeExpansion(expandedFraction: Float) {
++        android.util.Log.w(
++            "ShadeRepository",
++            "invisibleClockDebug setLegacyShadeExpansion=$expandedFraction",
++            Throwable(),
++        )
+         _legacyShadeExpansion.value = expandedFraction
+     }
+ 
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/LockscreenShadeTransitionController.kt b/packages/SystemUI/src/com/android/systemui/statusbar/LockscreenShadeTransitionController.kt
+index 3f71cf2607ed..e64ae67a9314 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/LockscreenShadeTransitionController.kt
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/LockscreenShadeTransitionController.kt
+@@ -257,6 +257,29 @@ constructor(
+                     // to reset keyguard. Let's do it in post
+                     isWakingToShadeLocked = false
+                 }
++
++                override fun onStartedGoingToSleep() {
++                    resetStaleDragDownAmountOnSleep()
++                }
++
++                override fun onFinishedGoingToSleep() {
++                    resetStaleDragDownAmountOnSleep()
++                }
++
++                private fun resetStaleDragDownAmountOnSleep() {
++                    // Safeguard: if the device goes to sleep while a stale lockscreen shade drag
++                    // amount is left behind, clear it. A stale dragDownAmount can leave
++                    // lockscreenShadeExpansion at 1f in KEYGUARD state, making isAnyFullyExpanded
++                    // true and hiding keyguard_root_view (clock/indications) on the next wake.
++                    if (
++                        statusBarStateController.state == StatusBarState.KEYGUARD &&
++                            dragDownAmount != 0f &&
++                            dragDownAnimator?.isRunning != true
++                    ) {
++                        logger.logDragDownAmountResetWhenFullyCollapsed()
++                        dragDownAmount = 0f
++                    }
++                }
+             }
+         )
+     }
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/StatusBarStateControllerImpl.java b/packages/SystemUI/src/com/android/systemui/statusbar/StatusBarStateControllerImpl.java
+index cbeb31a824a3..0e3e8af05a01 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/StatusBarStateControllerImpl.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/StatusBarStateControllerImpl.java
+@@ -270,6 +270,10 @@ public class StatusBarStateControllerImpl implements
+      * Updates the {@link StatusBarState} and notifies registered listeners, if needed.
+      */
+     private void updateStateAndNotifyListeners(int state) {
++        android.util.Log.w(TAG, "invisibleClockDebug setState from=" + StatusBarState.toString(mState)
++                + " to=" + StatusBarState.toString(state)
++                + " upcoming=" + StatusBarState.toString(mUpcomingState)
++                + " dozing=" + mIsDozing, new Throwable());
+         if (state != mUpcomingState && !SceneContainerFlag.isEnabled()) {
+             Log.d(TAG, "setState: requested state " + StatusBarState.toString(state)
+                     + "!= upcomingState: " + StatusBarState.toString(mUpcomingState) + ". "
+diff --git a/packages/SystemUI/src/com/android/systemui/statusbar/phone/CentralSurfacesImpl.java b/packages/SystemUI/src/com/android/systemui/statusbar/phone/CentralSurfacesImpl.java
+index 315fe3420083..3501f3c5715d 100644
+--- a/packages/SystemUI/src/com/android/systemui/statusbar/phone/CentralSurfacesImpl.java
++++ b/packages/SystemUI/src/com/android/systemui/statusbar/phone/CentralSurfacesImpl.java
+@@ -2095,6 +2095,8 @@ public class CentralSurfacesImpl implements CoreStartable, CentralSurfaces {
+     final WakefulnessLifecycle.Observer mWakefulnessObserver = new WakefulnessLifecycle.Observer() {
+         @Override
+         public void onFinishedGoingToSleep() {
++            android.util.Log.w(TAG, "invisibleClockDebug onFinishedGoingToSleep dozing=" + mDozing
++                    + " keyguard=" + mKeyguardStateController.isShowing());
+             mCameraLauncherLazy.get().setLaunchingAffordance(false);
+             releaseGestureWakeLock();
+             mLaunchCameraWhenFinishedWaking = false;
+@@ -2134,6 +2136,8 @@ public class CentralSurfacesImpl implements CoreStartable, CentralSurfaces {
+ 
+         @Override
+         public void onStartedGoingToSleep() {
++            android.util.Log.w(TAG, "invisibleClockDebug onStartedGoingToSleep dozing=" + mDozing
++                    + " keyguard=" + mKeyguardStateController.isShowing());
+             String tag = "CentralSurfaces#onStartedGoingToSleep";
+             DejankUtils.startDetectingBlockingIpcs(tag);
+ 
+@@ -2158,6 +2162,8 @@ public class CentralSurfacesImpl implements CoreStartable, CentralSurfaces {
+ 
+         @Override
+         public void onStartedWakingUp() {
++            android.util.Log.w(TAG, "invisibleClockDebug onStartedWakingUp dozing=" + mDozing
++                    + " keyguard=" + mKeyguardStateController.isShowing());
+             // Between onStartedWakingUp() and onFinishedWakingUp(), the system is changing the
+             // display power mode. To avoid jank, animations should NOT run during these power
+             // mode transitions, which means that whenever possible, animations should
+@@ -2198,6 +2204,8 @@ public class CentralSurfacesImpl implements CoreStartable, CentralSurfaces {
+ 
+         @Override
+         public void onFinishedWakingUp() {
++            android.util.Log.w(TAG, "invisibleClockDebug onFinishedWakingUp dozing=" + mDozing
++                    + " keyguard=" + mKeyguardStateController.isShowing());
+             if (mShouldDelayLockscreenTransitionFromAod) {
+                 mNotificationShadeWindowController.batchApplyWindowLayoutParams(
+                         this::startLockscreenTransitionFromAod);
